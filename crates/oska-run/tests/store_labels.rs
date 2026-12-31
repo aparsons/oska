@@ -366,9 +366,10 @@ fn the_label_code_adds_no_audit_site() {
         .lines()
         .filter(|l| !l.trim_start().starts_with("//") && l.contains(".expose("))
         .count();
-    // `reveal` (a sealed or opened secret as bytes) and the ML-DSA checkpoint
-    // key, taken out of its `CryptoKey` once per signature (#1373).
-    assert_eq!(exposures, 2);
+    // `reveal` (a sealed or opened secret as bytes) and the ML-DSA-65 and -87
+    // checkpoint keys, each taken out of its `CryptoKey` once, when the
+    // capability is made (#1373, #1372).
+    assert_eq!(exposures, 3);
 }
 
 // ---- reads on demand (#1096) ---------------------------------------------------------

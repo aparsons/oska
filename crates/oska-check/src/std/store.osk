@@ -3944,34 +3944,104 @@ fn diff_state<T>(state: State<T>, grant: History, key: Untrusted<String>, from: 
 pub cap struct CheckpointCapability {
     read: DirRead,
     dir: DirWrite,
-    key: CheckpointKey,
+    public: CheckpointVerifier,
+    sign: fn(Bytes) -> Result<String, StoreError>,
 }
 
-// What signs a checkpoint: an Ed25519 key, or an ML-DSA-65 key (ADR 0053,
-// ticket #1373).
-enum CheckpointKey {
-    Ed(ed25519.SigningKey),
-    Dsa(DsaKey),
+// The half of a checkpoint key that checks a signature and cannot make one:
+// with `CheckpointCapability.sign`, the one place that knows which algorithm a
+// key is. `marker` is the text of the `protected` marker that names the key,
+// `alg` the checkpoint's `alg` member (empty for Ed25519, which writes none),
+// and `holds` whether a signature of a message is this key's. They are
+// functions, made by the constructor that takes the key, so that a program
+// reaches only the algorithm of the key it makes (ticket #1372): a call
+// through them is not one the algorithm policy follows.
+struct CheckpointVerifier {
+    marker: String,
+    alg: String,
+    holds: fn(Bytes, Untrusted<Bytes>) -> Bool,
 }
 
-// An ML-DSA-65 checkpoint key: the private key's 4032 bytes, as a secret, and
-// the public key. The key is made into a `PrivateKey65` for each signature.
-struct DsaKey {
-    secret: Secret<Bytes>,
-    public: mldsa.PublicKey65,
+fn ed_verifier(key: ed25519.PublicKey) -> CheckpointVerifier {
+    let public = key.to_bytes().to_hex()
+    CheckpointVerifier(marker: "oska.store.protected.v1 {public}\n", alg: "", holds: |message: Bytes, raw: Untrusted<Bytes>| {
+        ed25519.verify(key, message, raw)
+    })
 }
 
-// The half of a checkpoint key that checks a signature and cannot make one.
-enum CheckpointVerifier {
-    Ed(ed25519.PublicKey),
-    Dsa(mldsa.PublicKey65),
+// The marker of an ML-DSA key, which names its algorithm.
+fn mldsa_marker(alg: String, key: Bytes) -> String {
+    let public = key.to_hex()
+    "oska.store.protected.v2 {alg} {public}\n"
+}
+
+// The signature's bytes, which come from a file and are untrusted: they are
+// only checked, never relied on, which is what a signature check is for.
+fn signature_bytes(raw: Untrusted<Bytes>) -> Bytes {
+    raw.assume_trusted()
+}
+
+fn mldsa65_verifier(key: mldsa.PublicKey65) -> CheckpointVerifier {
+    CheckpointVerifier(marker: mldsa_marker("mldsa65", key.to_bytes()), alg: "mldsa65", holds: |message: Bytes, raw: Untrusted<Bytes>| {
+        match mldsa.Signature65.from_bytes(signature_bytes(raw)) {
+            Ok(signature) => mldsa.verify_65(key, message, CHECKPOINT_CONTEXT.to_bytes(), signature)
+            Err(_) => false
+        }
+    })
+}
+
+fn mldsa87_verifier(key: mldsa.PublicKey87) -> CheckpointVerifier {
+    CheckpointVerifier(marker: mldsa_marker("mldsa87", key.to_bytes()), alg: "mldsa87", holds: |message: Bytes, raw: Untrusted<Bytes>| {
+        match mldsa.Signature87.from_bytes(signature_bytes(raw)) {
+            Ok(signature) => mldsa.verify_87(key, message, CHECKPOINT_CONTEXT.to_bytes(), signature)
+            Err(_) => false
+        }
+    })
+}
+
+// The domain of an ML-DSA checkpoint signature, as its FIPS 204 context.
+const CHECKPOINT_CONTEXT: String = "oska.store.checkpoint.v2"
+
+fn not_signed() -> StoreError {
+    bad_checkpoint("the checkpoint could not be signed")
+}
+
+// An ML-DSA-65 signature of `message`, as hex. The key is kept as the secret
+// bytes `secret` and made into a `PrivateKey65` for each signature.
+fn sign_mldsa65(secret: Secret<Bytes>, message: Bytes) -> Result<String, StoreError> {
+    let private = match mldsa.PrivateKey65.from_secret(secret) {
+        Ok(k) => k
+        Err(_) => {
+            return Err(bad_checkpoint("the ML-DSA checkpoint key is not an ML-DSA-65 key"))
+        }
+    }
+    match mldsa.sign_65_deterministic(private, message, CHECKPOINT_CONTEXT.to_bytes()) {
+        Ok(sig) => Ok(sig.to_bytes().to_hex())
+        Err(_) => Err(not_signed())
+    }
+}
+
+// The same with ML-DSA-87.
+fn sign_mldsa87(secret: Secret<Bytes>, message: Bytes) -> Result<String, StoreError> {
+    let private = match mldsa.PrivateKey87.from_secret(secret) {
+        Ok(k) => k
+        Err(_) => {
+            return Err(bad_checkpoint("the ML-DSA checkpoint key is not an ML-DSA-87 key"))
+        }
+    }
+    match mldsa.sign_87_deterministic(private, message, CHECKPOINT_CONTEXT.to_bytes()) {
+        Ok(sig) => Ok(sig.to_bytes().to_hex())
+        Err(_) => Err(not_signed())
+    }
 }
 
 impl CheckpointCapability {
     // The capability for the checkpoint directory that `read` and `dir`
     // reach, signing with `key`.
     pub fn new(read: DirRead, dir: DirWrite, key: ed25519.SigningKey) -> CheckpointCapability {
-        CheckpointCapability(read: read, dir: dir, key: CheckpointKey.Ed(key))
+        CheckpointCapability(read: read, dir: dir, public: ed_verifier(key.public_key()), sign: |message: Bytes| {
+            Ok(key.sign(message).to_hex())
+        })
     }
 
     // The capability for the checkpoint directory that `read` and `dir`
@@ -3981,11 +4051,24 @@ impl CheckpointCapability {
     // the context `oska.store.checkpoint.v2`, which about 75 ms natively and
     // seconds in the interpreter. A store signed this way names its key in the
     // marker as `mldsa65`, so an Ed25519 key does not open it, and
-    // `replace_key` moves a store from one kind to the other.
+    // `replace_key` moves a store from one kind to another.
     pub fn new_mldsa(read: DirRead, dir: DirWrite, pair: mldsa.KeyPair65) -> CheckpointCapability {
-        let public = pair.public_key
+        let public = mldsa65_verifier(pair.public_key)
         let secret = pair.private_key.expose()
-        CheckpointCapability(read: read, dir: dir, key: CheckpointKey.Dsa(DsaKey(secret: secret, public: public)))
+        CheckpointCapability(read: read, dir: dir, public: public, sign: |message: Bytes| {
+            sign_mldsa65(secret, message)
+        })
+    }
+
+    // The same with an ML-DSA-87 key pair (ticket #1372), which the
+    // `cnsa-2.0` algorithm policy requires: it refuses ML-DSA-65. The marker
+    // and the checkpoint name it `mldsa87`.
+    pub fn new_mldsa87(read: DirRead, dir: DirWrite, pair: mldsa.KeyPair87) -> CheckpointCapability {
+        let public = mldsa87_verifier(pair.public_key)
+        let secret = pair.private_key.expose()
+        CheckpointCapability(read: read, dir: dir, public: public, sign: |message: Bytes| {
+            sign_mldsa87(secret, message)
+        })
     }
 }
 
@@ -7361,7 +7444,7 @@ pub fn upgrade<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec
         }
         write_checkpoint(cp, state.seq, state.head)?
         let tmp = Path.new("protected.tmp")
-        sync_io(locked.write(tmp, marker_text(cp)))?
+        sync_io(locked.write(tmp, cp.public.marker))?
         sync_io(locked.restrict_to_file(tmp).sync())?
         sync_io(locked.rename(tmp, Path.new(MARKER)))?
         sync_io(locked.sync())?
@@ -7389,12 +7472,17 @@ impl KeyRecovery {
     // The recovery capability for the checkpoint directory that `read`
     // reaches, whose checkpoint the key `public` signed.
     pub fn new(read: DirRead, public: ed25519.PublicKey) -> KeyRecovery {
-        KeyRecovery(read: read, public: CheckpointVerifier.Ed(public))
+        KeyRecovery(read: read, public: ed_verifier(public))
     }
 
     // The same for a store whose checkpoint an ML-DSA-65 key signed.
     pub fn new_mldsa(read: DirRead, public: mldsa.PublicKey65) -> KeyRecovery {
-        KeyRecovery(read: read, public: CheckpointVerifier.Dsa(public))
+        KeyRecovery(read: read, public: mldsa65_verifier(public))
+    }
+
+    // The same for a store whose checkpoint an ML-DSA-87 key signed.
+    pub fn new_mldsa87(read: DirRead, public: mldsa.PublicKey87) -> KeyRecovery {
+        KeyRecovery(read: read, public: mldsa87_verifier(public))
     }
 }
 
@@ -7410,7 +7498,7 @@ impl KeyRecovery {
 // belongs to another checkpoint key. A crash part way leaves a store that
 // this call, run again with the same two capabilities, finishes.
 pub fn replace_key<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Codec<T>, old: CheckpointCapability, new: CheckpointCapability) -> Result<(), StoreError> {
-    replace_with(read, dir, key, codec, old.read, verifier_of(old), new)
+    replace_with(read, dir, key, codec, old.read, old.public, new)
 }
 
 // Move a protected store to a new checkpoint key when the old checkpoint key is
@@ -7445,10 +7533,10 @@ fn replace_with<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Code
                 return Err(StoreError.Io(e))
             }
         }
-        let old_marker = marker_for(old_public)
+        let old_marker = old_public.marker
         // A marker that already names the new key is a replacement that a
         // crash cut short: its checkpoint is still the old key's.
-        if marker != old_marker && marker != marker_text(new) {
+        if marker != old_marker && marker != new.public.marker {
             return Err(bad_checkpoint("the store belongs to another checkpoint key"))
         }
         let signed = read_checkpoint_of(old_read, old_public)?
@@ -7458,7 +7546,7 @@ fn replace_with<T>(read: DirRead, dir: DirWrite, key: Secret<Bytes>, codec: Code
         }
         if marker == old_marker {
             let tmp = Path.new("protected.tmp")
-            sync_io(locked.write(tmp, marker_text(new)))?
+            sync_io(locked.write(tmp, new.public.marker))?
             sync_io(locked.restrict_to_file(tmp).sync())?
             sync_io(locked.rename(tmp, Path.new(MARKER)))?
             sync_io(locked.sync())?
@@ -7843,9 +7931,9 @@ fn rewrite(dir: DirWrite, kept: Untrusted<String>) -> Result<(), StoreError> {
 // ---- The checkpoint (ADR 0053) --------------------------------------------
 //
 // A checkpoint is a sequence number and the head hash at that sequence,
-// signed with Ed25519 by the checkpoint capability's key and kept in a file of
-// its own directory, `checkpoint`, as canonical JSON: `seq`, `head` and
-// `sig`. The store's own directory holds only the `protected` marker, which
+// signed by the checkpoint capability's key (Ed25519, ML-DSA-65 or ML-DSA-87)
+// and kept in a file of its own directory, `checkpoint`, as canonical JSON:
+// `seq`, `head`, `alg` (ML-DSA only) and `sig`. The store's own directory holds only the `protected` marker, which
 // names the key's public half. Open checks the checkpoint against the log; a
 // commit replaces it, through a temporary file, a sync, a `rename` and a
 // directory sync, after the log's sync and before the write is acknowledged,
@@ -7856,84 +7944,24 @@ fn checkpoint_message(seq: Int, head: Untrusted<String>) -> Bytes {
     copied("oska.store.checkpoint.v1 {seq} {head}".to_bytes())
 }
 
-// The marker's text: the checkpoint key's public half, as hex. An ML-DSA-65
-// key's marker names its algorithm.
-fn marker_text(cp: CheckpointCapability) -> String {
-    marker_for(verifier_of(cp))
-}
-
-fn verifier_of(cp: CheckpointCapability) -> CheckpointVerifier {
-    match cp.key {
-        CheckpointKey.Ed(k) => CheckpointVerifier.Ed(k.public_key())
-        CheckpointKey.Dsa(d) => CheckpointVerifier.Dsa(d.public)
-    }
-}
-
-fn marker_for(key: CheckpointVerifier) -> String {
-    match key {
-        CheckpointVerifier.Ed(k) => {
-            let public = k.to_bytes().to_hex()
-            "oska.store.protected.v1 {public}\n"
-        }
-        CheckpointVerifier.Dsa(k) => {
-            let public = k.to_bytes().to_hex()
-            "oska.store.protected.v2 mldsa65 {public}\n"
-        }
-    }
-}
-
-// The domain of an ML-DSA-65 checkpoint signature, as its FIPS 204 context.
-const CHECKPOINT_CONTEXT: String = "oska.store.checkpoint.v2"
-
-// An ML-DSA-65 signature of `message` with the key `d`, as hex.
-fn sign_dsa(d: DsaKey, message: Bytes) -> Result<String, StoreError> {
-    let private = match mldsa.PrivateKey65.from_secret(d.secret) {
-        Ok(k) => k
-        Err(_) => {
-            return Err(bad_checkpoint("the ML-DSA checkpoint key is not an ML-DSA-65 key"))
-        }
-    }
-    match mldsa.sign_65_deterministic(private, message, CHECKPOINT_CONTEXT.to_bytes()) {
-        Ok(sig) => Ok(sig.to_bytes().to_hex())
-        Err(_) => Err(bad_checkpoint("the checkpoint could not be signed"))
-    }
-}
-
 // Keep a new checkpoint at `seq` and `head`.
 fn write_checkpoint(cp: CheckpointCapability, seq: Int, head: Untrusted<String>) -> Result<(), StoreError> {
-    let message = checkpoint_message(seq, head)
-    let members = match cp.key {
-        CheckpointKey.Ed(k) => [
-            number("seq", seq),
-            json.Member(key: "head", value: json.Value.Text(head)),
-            json.Member(key: "sig", value: json.Value.Text(k.sign(message).to_hex())),
-        ]
-        CheckpointKey.Dsa(d) => {
-            let signature = sign_dsa(d, message)?
-            [
-                number("seq", seq),
-                json.Member(key: "head", value: json.Value.Text(head)),
-                json.Member(key: "alg", value: json.Value.Text("mldsa65")),
-                json.Member(key: "sig", value: json.Value.Text(signature)),
-            ]
-        }
+    let sign = cp.sign
+    let signature = sign(checkpoint_message(seq, head))?
+    var members = [
+        number("seq", seq),
+        json.Member(key: "head", value: json.Value.Text(head)),
+    ]
+    if cp.public.alg != "" {
+        members.push(json.Member(key: "alg", value: json.Value.Text(cp.public.alg)))
     }
+    members.push(json.Member(key: "sig", value: json.Value.Text(signature)))
     let text = json.encode(json.Value.Object(members))
     let tmp = Path.new("checkpoint.tmp")
     sync_io(cp.dir.write(tmp, "{text}\n"))?
     sync_io(cp.dir.restrict_to_file(tmp).sync())?
     sync_io(cp.dir.rename(tmp, Path.new(CHECKPOINT_FILE)))?
     sync_io(cp.dir.sync())
-}
-
-// Whether `raw` is an ML-DSA-65 signature of `message` under `key`.
-// The bytes come from a file, so they are untrusted; they are only checked,
-// never relied on, which is what a signature check is for.
-fn verify_dsa(key: mldsa.PublicKey65, message: Bytes, raw: Untrusted<Bytes>) -> Bool {
-    match mldsa.Signature65.from_bytes(raw.assume_trusted()) {
-        Ok(signature) => mldsa.verify_65(key, message, CHECKPOINT_CONTEXT.to_bytes(), signature)
-        Err(_) => false
-    }
 }
 
 // A checkpoint that was read and whose signature holds.
@@ -7947,7 +7975,7 @@ fn bad_checkpoint(why: String) -> StoreError {
 }
 
 fn read_checkpoint(cp: CheckpointCapability) -> Result<Signed, StoreError> {
-    read_checkpoint_of(cp.read, verifier_of(cp))
+    read_checkpoint_of(cp.read, cp.public)
 }
 
 // The checkpoint in the directory `read` reaches, verified against the public
@@ -7993,14 +8021,12 @@ fn read_checkpoint_of(read: DirRead, public: CheckpointVerifier) -> Result<Signe
             return Err(bad_checkpoint("the checkpoint is not readable"))
         }
     }
-    let dsa = match value.text("alg") {
-        Some(a) => a == "mldsa65"
-        None => false
+    let named = match value.text("alg") {
+        Some(a) => a == public.alg
+        None => public.alg == ""
     }
-    let holds = match public {
-        CheckpointVerifier.Ed(k) => !dsa && ed25519.verify(k, checkpoint_message(seq, head), raw)
-        CheckpointVerifier.Dsa(k) => dsa && verify_dsa(k, checkpoint_message(seq, head), raw)
-    }
+    let check = public.holds
+    let holds = named && check(checkpoint_message(seq, head), raw)
     if !holds {
         return Err(StoreError.Checkpoint(0, "the checkpoint's signature does not verify: it was changed, or another key signed it"))
     }
@@ -8088,7 +8114,7 @@ fn check_marker(read: DirRead, cp: CheckpointCapability) -> Result<(), StoreErro
             return Err(StoreError.Io(e))
         }
     }
-    if marker != marker_text(cp) {
+    if marker != cp.public.marker {
         return Err(bad_checkpoint("the store belongs to another checkpoint key"))
     }
     Ok(())
@@ -8110,7 +8136,7 @@ fn create_protected<T>(read: DirRead, dir: DirWrite, cp: CheckpointCapability, s
         check_marker(read, cp)?
     } else {
         let tmp = Path.new("protected.tmp")
-        sync_io(dir.write(tmp, marker_text(cp)))?
+        sync_io(dir.write(tmp, cp.public.marker))?
         sync_io(dir.restrict_to_file(tmp).sync())?
         sync_io(dir.rename(tmp, Path.new(MARKER)))?
         sync_io(dir.sync())?

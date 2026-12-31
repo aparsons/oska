@@ -70,7 +70,7 @@ The second command exits with 3 when an algorithm is added, removed or changed. 
 
 ## Stores
 
-A store's checkpoint can be signed with ML-DSA-65 instead of Ed25519; see [signing a checkpoint with ML-DSA](store.md#signing-a-checkpoint-with-ml-dsa).
+A store's checkpoint can be signed with ML-DSA-65 or ML-DSA-87 (which `cnsa-2.0` requires) instead of Ed25519; see [signing a checkpoint with ML-DSA](store.md#signing-a-checkpoint-with-ml-dsa).
 
 ## Releases
 
