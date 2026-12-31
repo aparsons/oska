@@ -33,7 +33,10 @@ for file in "$here/verify.osk" "$root/crates/oskac/update/checker.osk"; do
   old=$(sed -n 's/^    "\(oska-mldsa65 [^"]*\)"$/\1/p' "$file")
   [ "$(printf '%s\n' "$old" | grep -c .)" -eq 1 ] || die "$file does not pin exactly one ML-DSA key line"
   src=$(<"$file")
-  printf '%s\n' "${src/"$old"/"$line"}" >"$file"
+  # Unquoted on the right of an assignment, for the bash of macOS (3.2), which
+  # keeps quotes there as text. The key line holds no `&`.
+  src=${src/"$old"/$line}
+  printf '%s\n' "$src" >"$file"
 done
 printf '%s\n' "$line" >"$root/site/oska-release-mldsa.pub"
 echo "pin-mldsa-key.sh: pinned $(printf '%s' "$line" | awk '{print $2}' | cut -c1-16)... in site/oska-release-mldsa.pub, verify.osk and the update checker"

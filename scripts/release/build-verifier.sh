@@ -30,8 +30,12 @@ new=$(tr -d '\n' <"$pub")
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# The replacement is made in an assignment and left unquoted: the bash of
+# macOS (3.2) keeps quotes around it as part of the text. The key lines hold
+# no `&`, which a newer bash would expand there.
 src=$(<"$here/verify.osk")
-printf '%s\n' "${src/"$pinned"/"$new"}" >"$tmp/verify.osk"
+src=${src/"$pinned"/$new}
+printf '%s\n' "$src" >"$tmp/verify.osk"
 if [ "$pinned" != "$new" ] && cmp -s "$here/verify.osk" "$tmp/verify.osk"; then
   echo "build-verifier.sh: the key was not replaced" >&2
   exit 1
@@ -45,7 +49,8 @@ if [ -n "$mldsa_pub" ]; then
   fi
   new_mldsa=$(tr -d '\n' <"$mldsa_pub")
   src=$(<"$tmp/verify.osk")
-  printf '%s\n' "${src/"$pinned_mldsa"/"$new_mldsa"}" >"$tmp/verify.osk"
+  src=${src/"$pinned_mldsa"/$new_mldsa}
+  printf '%s\n' "$src" >"$tmp/verify.osk"
   if [ "$pinned_mldsa" != "$new_mldsa" ] && cmp -s "$here/verify.osk" "$tmp/verify.osk"; then
     echo "build-verifier.sh: the ML-DSA key was not replaced" >&2
     exit 1
