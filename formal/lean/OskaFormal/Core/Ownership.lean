@@ -92,7 +92,7 @@ mutual
 end
 
 /-- A slot of a use-once type is used at most once on every path: the
-affine discipline (E0448 on a second move). -/
+affine discipline (E0448 on a second move; a closure that captures a use-once value is E0449 and never reaches this count). -/
 def AffineOk (R : RefParams) (s : Nat) (body : Expr) : Prop :=
   Expr.uses R s body ≤ 1
 
@@ -128,7 +128,7 @@ mutual
   /-- A lower bound on the moves of slot `s` on every path through `e`:
   a branch takes the smaller side, a guard may not run, a closure moves
   what it captures. A linear slot must have `lowUses = 1`: consumed on
-  every path (E0449 when a path leaves it). -/
+  every path (E0451 when a path leaves it). -/
   def Expr.lowUses (R : RefParams) (s : Nat) : Expr → Nat
     | .local_ n => if n = s then 1 else 0
     | .call f args => Expr.lowUsesCall R s f 0 args

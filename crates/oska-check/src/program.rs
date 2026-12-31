@@ -339,6 +339,10 @@ pub struct Param {
     /// Whether the parameter takes a local slot. A parameter named `_`
     /// takes none: its argument is evaluated and dropped.
     pub binds: bool,
+    /// Whether the parameter is `ref`: a read in place, no move (ADR
+    /// 0082). The core IR export refuses it, as Oska Core's model has no
+    /// borrow rule yet.
+    pub by_ref: bool,
     /// The type as written; `None` for a closure's parameter whose type
     /// the checker inferred.
     pub annotation: Option<Span>,
@@ -879,6 +883,10 @@ pub struct TypeDecl {
     /// give them.
     pub generics: Vec<String>,
     pub kind: TypeDeclKind,
+    /// Whether the declaration carries an `affine` or `linear` marker
+    /// (ADR 0082). Oska Core's model has no move rule for such a type,
+    /// so the core IR export refuses it (ADR 0018).
+    pub use_once: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

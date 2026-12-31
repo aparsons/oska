@@ -318,7 +318,7 @@ pub fn export(program: &Program) -> Result<String, Refusal> {
                 program
                     .types
                     .get(&d.name)
-                    .is_some_and(|decl| decl.generics.is_empty())
+                    .is_some_and(|decl| decl.generics.is_empty() && !decl.use_once)
             })
             .map(|d| d.name.clone())
             .collect(),
@@ -540,6 +540,11 @@ impl Core<'_> {
         if !decl.generics.is_empty() {
             return refuse(format!("the generic {kind} `{}`", d.name), d.span);
         }
+        // The Lean model has the move rule, but the export does not carry
+        // the marker yet (ADR 0082, ticket #1386).
+        if decl.use_once {
+            return refuse(format!("the use-once {kind} `{}`", d.name), d.span);
+        }
         // A field has no span of its own here: its type is refused at the
         // declaration.
         let fields = |fields: &[crate::program::Field]| -> Result<Json, Refusal> {
@@ -589,6 +594,9 @@ impl Core<'_> {
         }
         if !f.generics.is_empty() {
             return refuse(format!("the generic function `{}`", f.name), f.span);
+        }
+        if f.params.iter().any(|p| p.by_ref) {
+            return refuse(format!("the `ref` parameter of `{}`", f.name), f.span);
         }
         // A method takes `self` as its first parameter, slot 0, and a
         // mutating method as its receiver, var 0 of its body.

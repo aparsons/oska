@@ -281,6 +281,25 @@ fn a_constant_is_refused() {
 }
 
 #[test]
+fn a_use_once_type_and_a_ref_parameter_are_refused() {
+    assert_refused(
+        "affine struct Token { n: Int }\nfn main(out: Stdout) -> Result<(), IoError> { out.println(\"x\") }\n",
+        "the use-once struct `Token`",
+        "affine struct Token { n: Int }",
+    );
+    assert_refused(
+        "linear struct Ticket { n: Int }\nfn main(out: Stdout) -> Result<(), IoError> { out.println(\"x\") }\n",
+        "the use-once struct `Ticket`",
+        "linear struct Ticket { n: Int }",
+    );
+    assert_refused(
+        "struct Plain { n: Int }\nfn read(ref p: Plain) -> Int { p.n }\nfn main(out: Stdout) -> Result<(), IoError> { out.println(\"x\") }\n",
+        "the `ref` parameter of `read`",
+        "read",
+    );
+}
+
+#[test]
 fn a_generic_function_is_refused_at_its_name() {
     assert_refused(
         "fn id<T>(x: T) -> T { x }\n",
