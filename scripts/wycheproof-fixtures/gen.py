@@ -143,7 +143,7 @@ fn signed_{n}(sk: String, message: String, context: String) -> String {{
         Err(_) => "bad key length"
         Ok(key) => match arr32("0000000000000000000000000000000000000000000000000000000000000000") {{
             Err(_) => "bad rnd"
-            Ok(rnd) => match mldsa.sign_{n}(key, hex(message), hex(context), rnd) {{
+            Ok(rnd) => match mldsa.sign_{n}_with_randomness(key, hex(message), hex(context), rnd) {{
                 Err(_) => "sign failed"
                 Ok(sig) => digest(sig.to_bytes())
             }}

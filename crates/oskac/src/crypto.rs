@@ -4,9 +4,10 @@
 //!
 //! The report lists each algorithm and parameter set the program's own
 //! code can reach through the static call graph, with the call sites, the
-//! NIST post-quantum security level, whether a quantum computer breaks it
-//! and the algorithm policy's verdict at the date of the check (the system
-//! clock's, or `--today`). `--update-baseline=<file>` writes the report;
+//! NIST post-quantum security level, whether a quantum computer breaks it,
+//! the algorithm policy's verdict at the date of the check (the system
+//! clock's, or `--today`) and, when a function called for it takes the
+//! `Random` capability (hedged signing, say), that it does. `--update-baseline=<file>` writes the report;
 //! `--baseline=<file>` compares it with a saved one and exits with 3 when
 //! anything differs: an algorithm added or removed, or its level, quantum
 //! status or verdict changed. A call site moving is no difference.
@@ -27,6 +28,8 @@ struct Entry {
     level: u8,
     vulnerable: bool,
     verdict: Verdict,
+    /// Whether a call of it here takes the `Random` capability.
+    random: bool,
     /// `(path, line, column, function)`, in order.
     sites: Vec<(String, usize, usize, String)>,
 }
@@ -60,8 +63,10 @@ fn entries(locator: &oska_check::Locator<'_>, reached: &[Reached]) -> Vec<Entry>
             level: crypto_policy::nist_level(&r.algorithm),
             vulnerable: crypto_policy::quantum_vulnerable(&r.algorithm),
             verdict: r.verdict,
+            random: false,
             sites: Vec::new(),
         });
+        entry.random |= r.random;
         let located = locator.locate(Diagnostic::new("", "", r.span));
         if let Some(at) = located.location {
             entry
@@ -124,10 +129,14 @@ fn cbom(entries: &[Entry], profile: &str, today: &str) -> String {
         }
         out.push_str("\n        ]\n      },\n");
         out.push_str(&format!(
-            "      \"properties\": [\n        {{\"name\": \"oska:quantum-status\", \"value\": {}}},\n        {{\"name\": \"oska:policy-verdict\", \"value\": {}}}\n      ]\n    }}",
+            "      \"properties\": [\n        {{\"name\": \"oska:quantum-status\", \"value\": {}}},\n        {{\"name\": \"oska:policy-verdict\", \"value\": {}}}",
             quote(status(e.vulnerable)),
             quote(e.verdict.word())
         ));
+        if e.random {
+            out.push_str(",\n        {\"name\": \"oska:capability\", \"value\": \"Random\"}");
+        }
+        out.push_str("\n      ]\n    }");
     }
     out.push_str("\n  ]\n}\n");
     out

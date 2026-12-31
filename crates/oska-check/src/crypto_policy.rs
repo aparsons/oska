@@ -37,7 +37,7 @@ use std::ops::ControlFlow;
 
 use oska_syntax::{Diagnostic, Severity, Span};
 
-use crate::program::{walk, Algorithm, Callee, Program, Visit};
+use crate::program::{walk, Algorithm, Callee, Program, Type, Visit};
 
 /// The profile of `[crypto] policy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,12 +195,13 @@ pub struct Findings {
 }
 
 /// Call `found` for each algorithm a call in the program's own code
-/// reaches: the function (or test) it is called in, the call's span and
-/// the algorithm, once per call and algorithm.
+/// reaches: the function (or test) it is called in, the call's span, the
+/// algorithm and whether the function called takes `Random`, once per call
+/// and algorithm.
 fn each_reach(
     program: &Program,
     own: &dyn Fn(usize) -> bool,
-    found: &mut dyn FnMut(&str, Span, &Algorithm),
+    found: &mut dyn FnMut(&str, Span, &Algorithm, bool),
 ) {
     if program.algorithms.is_empty() {
         return;
@@ -210,9 +211,10 @@ fn each_reach(
     let mut visit = |name: &str, root: &crate::program::Expr| {
         let _ = walk(root, &mut |v| {
             if let Visit::Callee(callee, span) = v {
+                let random = takes_random(program, callee);
                 for algorithm in reach.of_callee(callee) {
                     if seen.insert((span, algorithm.clone())) {
-                        found(name, span, &algorithm);
+                        found(name, span, &algorithm, random);
                     }
                 }
             }
@@ -231,13 +233,27 @@ fn each_reach(
     }
 }
 
+/// Whether `callee` is a function with a `Random` parameter, such as
+/// hedged signing.
+fn takes_random(program: &Program, callee: &Callee) -> bool {
+    let Callee::Function(name) = callee else {
+        return false;
+    };
+    program.functions.get(name).is_some_and(|function| {
+        function
+            .params
+            .iter()
+            .any(|p| matches!(&p.ty, Type::Named { name, .. } if name == "Random"))
+    })
+}
+
 /// Hold `program` to `policy`.
 pub fn check(program: &Program, policy: Policy, own: &dyn Fn(usize) -> bool) -> Findings {
     let mut findings = Findings {
         errors: Vec::new(),
         notes: Vec::new(),
     };
-    each_reach(program, own, &mut |name, span, algorithm| {
+    each_reach(program, own, &mut |name, span, algorithm, _| {
         judge(algorithm, name, span, policy, &mut findings);
     });
     findings
@@ -254,7 +270,7 @@ pub fn fips_findings(
     own: &dyn Fn(usize) -> bool,
 ) -> Vec<Diagnostic> {
     let mut sites: BTreeMap<(usize, usize), (String, Span, bool, bool)> = BTreeMap::new();
-    each_reach(program, own, &mut |name, span, algorithm| {
+    each_reach(program, own, &mut |name, span, algorithm, _| {
         let entry = sites
             .entry((span.start, span.end))
             .or_insert_with(|| (name.to_string(), span, false, false));
@@ -314,6 +330,8 @@ pub struct Reached {
     pub function: String,
     /// The call.
     pub span: Span,
+    /// Whether the function called takes the `Random` capability.
+    pub random: bool,
     pub verdict: Verdict,
 }
 
@@ -321,11 +339,12 @@ pub struct Reached {
 /// the policy's verdict on each (ticket #1371).
 pub fn reached(program: &Program, policy: Policy, own: &dyn Fn(usize) -> bool) -> Vec<Reached> {
     let mut all = Vec::new();
-    each_reach(program, own, &mut |name, span, algorithm| {
+    each_reach(program, own, &mut |name, span, algorithm, random| {
         all.push(Reached {
             algorithm: algorithm.clone(),
             function: name.to_string(),
             span,
+            random,
             verdict: verdict(algorithm, policy),
         });
     });

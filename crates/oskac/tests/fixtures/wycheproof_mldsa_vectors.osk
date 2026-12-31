@@ -41,7 +41,7 @@ fn signed_44(sk: String, message: String, context: String) -> String {
         Err(_) => "bad key length"
         Ok(key) => match arr32("0000000000000000000000000000000000000000000000000000000000000000") {
             Err(_) => "bad rnd"
-            Ok(rnd) => match mldsa.sign_44(key, hex(message), hex(context), rnd) {
+            Ok(rnd) => match mldsa.sign_44_with_randomness(key, hex(message), hex(context), rnd) {
                 Err(_) => "sign failed"
                 Ok(sig) => digest(sig.to_bytes())
             }
@@ -155,7 +155,7 @@ fn signed_65(sk: String, message: String, context: String) -> String {
         Err(_) => "bad key length"
         Ok(key) => match arr32("0000000000000000000000000000000000000000000000000000000000000000") {
             Err(_) => "bad rnd"
-            Ok(rnd) => match mldsa.sign_65(key, hex(message), hex(context), rnd) {
+            Ok(rnd) => match mldsa.sign_65_with_randomness(key, hex(message), hex(context), rnd) {
                 Err(_) => "sign failed"
                 Ok(sig) => digest(sig.to_bytes())
             }
@@ -269,7 +269,7 @@ fn signed_87(sk: String, message: String, context: String) -> String {
         Err(_) => "bad key length"
         Ok(key) => match arr32("0000000000000000000000000000000000000000000000000000000000000000") {
             Err(_) => "bad rnd"
-            Ok(rnd) => match mldsa.sign_87(key, hex(message), hex(context), rnd) {
+            Ok(rnd) => match mldsa.sign_87_with_randomness(key, hex(message), hex(context), rnd) {
                 Err(_) => "sign failed"
                 Ok(sig) => digest(sig.to_bytes())
             }

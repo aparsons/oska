@@ -7887,20 +7887,13 @@ const CHECKPOINT_CONTEXT: String = "oska.store.checkpoint.v2"
 
 // An ML-DSA-65 signature of `message` with the key `d`, as hex.
 fn sign_dsa(d: DsaKey, message: Bytes) -> Result<String, StoreError> {
-    let zero: Result<Array<U8, 32>, ArrayLengthError> = Array.from_bytes(Bytes.zeroed(32))
-    let rnd = match zero {
-        Ok(a) => a
-        Err(_) => {
-            return Err(bad_checkpoint("the checkpoint could not be signed"))
-        }
-    }
     let private = match mldsa.PrivateKey65.from_secret(d.secret) {
         Ok(k) => k
         Err(_) => {
             return Err(bad_checkpoint("the ML-DSA checkpoint key is not an ML-DSA-65 key"))
         }
     }
-    match mldsa.sign_65(private, message, CHECKPOINT_CONTEXT.to_bytes(), rnd) {
+    match mldsa.sign_65_deterministic(private, message, CHECKPOINT_CONTEXT.to_bytes()) {
         Ok(sig) => Ok(sig.to_bytes().to_hex())
         Err(_) => Err(bad_checkpoint("the checkpoint could not be signed"))
     }

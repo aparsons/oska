@@ -49,7 +49,7 @@ fn sign_44(sk: String, message: String, context: String, rnd: String, signature_
         Err(_) => "bad sk length"
         Ok(key) => match arr32(rnd) {
             Err(_) => "bad rnd"
-            Ok(r) => match mldsa.sign_44(key, hex(message), hex(context), r) {
+            Ok(r) => match mldsa.sign_44_with_randomness(key, hex(message), hex(context), r) {
                 Err(_) => "sign failed"
                 Ok(sig) => if digest(sig.to_bytes()) == signature_hash { "ok" } else { "signature differs" }
             }
@@ -167,7 +167,7 @@ fn sign_65(sk: String, message: String, context: String, rnd: String, signature_
         Err(_) => "bad sk length"
         Ok(key) => match arr32(rnd) {
             Err(_) => "bad rnd"
-            Ok(r) => match mldsa.sign_65(key, hex(message), hex(context), r) {
+            Ok(r) => match mldsa.sign_65_with_randomness(key, hex(message), hex(context), r) {
                 Err(_) => "sign failed"
                 Ok(sig) => if digest(sig.to_bytes()) == signature_hash { "ok" } else { "signature differs" }
             }
@@ -285,7 +285,7 @@ fn sign_87(sk: String, message: String, context: String, rnd: String, signature_
         Err(_) => "bad sk length"
         Ok(key) => match arr32(rnd) {
             Err(_) => "bad rnd"
-            Ok(r) => match mldsa.sign_87(key, hex(message), hex(context), r) {
+            Ok(r) => match mldsa.sign_87_with_randomness(key, hex(message), hex(context), r) {
                 Err(_) => "sign failed"
                 Ok(sig) => if digest(sig.to_bytes()) == signature_hash { "ok" } else { "signature differs" }
             }

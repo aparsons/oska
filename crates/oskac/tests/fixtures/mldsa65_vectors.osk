@@ -37,7 +37,7 @@ fn with_seed(seed: Array<U8, 32>, rnd: Array<U8, 32>, msg: String, ctx: String, 
             if sha3.sha3_256(pair.private_key.expose().expose()).to_hex() != sk_hash {
                 return "sk differs"
             }
-            match mldsa.sign_65(pair.private_key, hex(msg), hex(ctx), rnd) {
+            match mldsa.sign_65_with_randomness(pair.private_key, hex(msg), hex(ctx), rnd) {
                 Err(_) => "sign failed"
                 Ok(sig) => {
                     if sha3.sha3_256(sig.to_bytes()).to_hex() != sig_hash {
@@ -85,7 +85,7 @@ test "a context longer than 255 bytes is refused" {
         Err(_) => t.assert(false)
         Ok(s) => match mldsa.keygen_65(s) {
             Err(_) => t.assert(false)
-            Ok(pair) => match mldsa.sign_65(pair.private_key, Bytes.new(), Bytes.zeroed(256), s) {
+            Ok(pair) => match mldsa.sign_65_with_randomness(pair.private_key, Bytes.new(), Bytes.zeroed(256), s) {
                 Ok(_) => t.assert(false)
                 Err(e) => match e {
                     mldsa.MlDsaError.ContextTooLong => t.assert(true)
