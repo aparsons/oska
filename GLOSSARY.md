@@ -320,7 +320,7 @@ A cache beside a closed segment, `hint.<first record>`, that lists for each key 
 _Avoid_: index file, annotation
 
 **Block**:
-A run of consecutive live records in a merged segment that share one label and one writer, ended whenever either changes and at a skip line. It is the only unit that compression or export may take. A record carries no writer in this build, so a block is a run of one label; `Merged.blocks` lists them. Decided in ADR 0054, built in ticket #1097.
+A run of consecutive live records in a merged segment that share one label and one writer, ended whenever either changes and at a skip line. It is the only unit that compression or export may take. The merge does not split on the actor a record names, so today a block is a run of one label; `Merged.blocks` lists them. Decided in ADR 0054, built in ticket #1097.
 _Avoid_: chunk, page
 
 **Checkpoint key**:
