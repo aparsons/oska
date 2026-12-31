@@ -270,11 +270,16 @@ Every release is signed twice: `SHA256SUMS.sig`, an Ed25519 SSH signature that t
 
 The key committed in `site/oska-release-mldsa.pub` is a placeholder made on 2026-12-29 whose seed was thrown away. The `sign` job fails on it (the signer refuses a seed whose public key is not the committed one), so a release cannot go out signed by nobody. To replace it:
 
-1. Build the key generator: `oskac build scripts/release/mldsa-keygen.osk -o mldsa-keygen`.
-2. `(umask 077; ./mldsa-keygen > key.txt)`. The first line is the public key, the second the seed.
-3. Store the second line as the secret `RELEASE_MLDSA_SEED` in the environment `release`, and keep one offline copy. Then delete `key.txt`.
-4. `scripts/release/pin-mldsa-key.sh <(head -n 1 key.txt)` writes `site/oska-release-mldsa.pub` and the pinned lines of `verify.osk` and `crates/oskac/update/checker.osk`. Commit them in a pull request (a change to a pinned key is a human merge).
-5. Run `bash scripts/release/test.sh` and merge. The next release is signed with both keys.
+1. Build `oskac` from main, since a released `oskac` before this change cannot build the key tools: `git clone https://github.com/aparsons/oska && cd oska && cargo build --release -p oskac`. The binary is `target/release/oskac`.
+2. Build the generator: `target/release/oskac build scripts/release/mldsa-keygen.osk -o /tmp/mldsa-keygen`.
+3. Make the key in a private directory: `umask 077 && mkdir -m 700 ~/mldsa-key && cd ~/mldsa-key && /tmp/mldsa-keygen > key.txt && head -n 1 key.txt > public.txt && sed -n 2p key.txt > seed.txt` (the umask and the folder mode keep every file private to you). `public.txt` is the public key line, `seed.txt` the secret seed.
+4. Check that the seed makes that public key. Build the signer with `target/release/oskac build scripts/release/mldsa-sign.osk -o /tmp/mldsa-sign`, then `mkdir t && echo x > t/SHA256SUMS && /tmp/mldsa-sign t public.txt < seed.txt && rm -r t`. It prints `mldsa-sign: signed t with key ...`; a mismatch prints `the seed's public key is not the one in the public key file`.
+5. Store the seed without showing it: `gh secret set RELEASE_MLDSA_SEED --env release -R aparsons/oska < seed.txt`, or paste the second line of `key.txt` at Settings, Environments, `release`, Add environment secret. Keep one offline copy of `seed.txt`. A trailing newline is fine: the signer reads one line.
+6. In the checkout: `scripts/release/pin-mldsa-key.sh ~/mldsa-key/public.txt` writes `site/oska-release-mldsa.pub` and the pinned lines of `verify.osk` and `crates/oskac/update/checker.osk` (it needs a real file, not `<(...)`).
+7. Delete the secret files: `rm ~/mldsa-key/key.txt ~/mldsa-key/seed.txt` once the offline copy is safe.
+8. Run `bash scripts/release/test.sh`, commit the three files in a pull request (a change to a pinned key is a human merge) and merge. The next release is signed with both keys.
+
+The stored secret cannot be read back. The `sign` job runs the check of step 4 itself and refuses a seed whose public key is not the committed one, before anything is published, so a wrong secret fails the job and releases nothing.
 
 To rotate the key, repeat the steps with a new key. A verifier built before the rotation does not accept a release signed with the new key, as with the Ed25519 key (see [The signing key](#the-signing-key)).
 
