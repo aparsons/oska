@@ -134,6 +134,14 @@ fn every_golden_report_validates_against_the_cyclonedx_1_6_schema() {
             "{}",
             file.display()
         );
+        // Our own rule, which the schema does not ask: each component has a
+        // `bom-ref`.
+        assert_eq!(
+            text.matches("\"type\": \"cryptographic-asset\",").count(),
+            text.matches("\"bom-ref\": ").count(),
+            "{}",
+            file.display()
+        );
         checked += 1;
     }
     assert!(checked > 0);
@@ -160,6 +168,7 @@ fn a_report_that_breaks_the_schema_is_refused() {
     let schemas = cyclonedx();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);
     let golden = std::fs::read_to_string(path).expect("a golden file");
+    assert!(golden.matches("\"bom-ref\": ").count() >= 3);
     for (what, from, to) in [
         ("no bomFormat", "\"bomFormat\": \"CycloneDX\",", ""),
         ("another bomFormat", "\"CycloneDX\"", "\"SPDX\""),
