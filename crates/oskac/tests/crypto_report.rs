@@ -9,7 +9,14 @@
 )]
 
 mod common;
+#[path = "../src/json.rs"]
+mod json;
+#[path = "common/json_schema.rs"]
+mod json_schema;
+
 use common::portable::Scratch;
+use json::Json;
+use json_schema::Schemas;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -88,31 +95,102 @@ fn the_report_of_a_program_with_hybrid_tls_and_ml_dsa_matches_its_golden_file() 
     }
 }
 
-/// The parts of CycloneDX 1.6 the report writes, checked by their shape:
-/// the required top-level fields, and each component's required fields and
-/// enumerated values.
+const SCHEMAS: &str = "tests/schemas/cyclonedx-1.6";
+const BOM_SCHEMA: &str = "bom-1.6.schema.json";
+
+/// The official CycloneDX 1.6 schema and the two it refers to, vendored
+/// (`tests/schemas/cyclonedx-1.6/README.md`).
+fn cyclonedx() -> Schemas {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(SCHEMAS);
+    Schemas::load(
+        &dir,
+        &[BOM_SCHEMA, "spdx.schema.json", "jsf-0.82.schema.json"],
+    )
+}
+
+/// What the schema says is wrong with `report`, one line each.
+fn violations(schemas: &Schemas, report: &str) -> Vec<String> {
+    let report = Json::parse(report).expect("a report is JSON");
+    schemas
+        .validate(BOM_SCHEMA, &report)
+        .expect("the validator knows every keyword the report reaches")
+}
+
 #[test]
-fn the_report_has_the_shape_of_a_cyclonedx_1_6_bom() {
-    let text = stdout(&crypto(Path::new(TLS_AND_MLDSA), "2026-12-28", &[]));
-    assert!(text.starts_with("{\n  \"bomFormat\": \"CycloneDX\",\n  \"specVersion\": \"1.6\","));
-    assert!(text.contains("\"version\": 1,"));
-    let primitives = ["kem", "key-agree", "signature"];
-    let mut components = 0;
-    for line in text.lines() {
-        let line = line.trim();
-        if line == "\"type\": \"cryptographic-asset\"," {
-            components += 1;
-        }
-        if let Some(value) = line.strip_prefix("\"primitive\": \"") {
-            let value = value.trim_end_matches("\",");
-            assert!(primitives.contains(&value), "{value}");
-        }
-        if let Some(level) = line.strip_prefix("\"nistQuantumSecurityLevel\": ") {
-            assert!(level.parse::<u8>().is_ok_and(|n| n <= 6), "{level}");
-        }
+fn every_golden_report_validates_against_the_cyclonedx_1_6_schema() {
+    let schemas = cyclonedx();
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(GOLDEN)
+        .parent()
+        .map(Path::to_path_buf)
+        .expect("a directory of golden reports");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(golden).expect("golden reports") {
+        let file = entry.expect("a golden report").path();
+        let text = std::fs::read_to_string(&file).expect("a golden report");
+        assert_eq!(
+            violations(&schemas, &text),
+            Vec::<String>::new(),
+            "{}",
+            file.display()
+        );
+        checked += 1;
     }
-    assert_eq!(components, text.matches("\"bom-ref\": ").count());
-    assert!(components >= 3);
+    assert!(checked > 0);
+}
+
+#[test]
+fn a_report_of_a_program_with_no_crypto_validates_too() {
+    let dir = scratch("none");
+    let file = program(
+        &dir,
+        "fn main(io: Stdout) -> Result<(), IoError> {\n    io.println(\"none\")\n}\n",
+    );
+    let output = crypto(&file, "2026-12-28", &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        violations(&cyclonedx(), &stdout(&output)),
+        Vec::<String>::new()
+    );
+}
+
+/// The check can fail: each change breaks one rule of the schema.
+#[test]
+fn a_report_that_breaks_the_schema_is_refused() {
+    let schemas = cyclonedx();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN);
+    let golden = std::fs::read_to_string(path).expect("a golden file");
+    for (what, from, to) in [
+        ("no bomFormat", "\"bomFormat\": \"CycloneDX\",", ""),
+        ("another bomFormat", "\"CycloneDX\"", "\"SPDX\""),
+        ("a text version", "\"version\": 1,", "\"version\": \"1\","),
+        ("an unknown field", "\"version\": 1,", "\"versions\": 1,"),
+        ("an unknown primitive", "\"kem\"", "\"kex\""),
+        (
+            "a level above 6",
+            "\"nistQuantumSecurityLevel\": 3",
+            "\"nistQuantumSecurityLevel\": 7",
+        ),
+        ("a component with no name", "\"name\": \"RSA\",", ""),
+        (
+            "the same component twice",
+            "\n  \"components\": [",
+            "\n  \"components\": [{\"type\": \"library\", \"name\": \"a\"}, {\"name\": \"a\", \"type\": \"library\"},",
+        ),
+        (
+            "an occurrence with no location",
+            "\"location\": ",
+            "\"symbol\": ",
+        ),
+    ] {
+        let broken = golden.replacen(from, to, 1);
+        assert_ne!(broken, golden, "{what}: nothing changed");
+        assert_ne!(
+            violations(&schemas, &broken),
+            Vec::<String>::new(),
+            "{what}"
+        );
+    }
 }
 
 #[test]
