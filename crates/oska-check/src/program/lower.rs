@@ -183,7 +183,7 @@ fn type_decls(items: &Items) -> std::collections::BTreeMap<String, TypeDecl> {
         let decl = TypeDecl {
             generics: info.generics.clone(),
             kind: TypeDeclKind::Struct(fields(&info.fields)),
-            use_once: info.use_once.is_some(),
+            use_once: items.use_once_of(&Ty::named(name)),
         };
         (name.clone(), decl)
     });
@@ -199,7 +199,7 @@ fn type_decls(items: &Items) -> std::collections::BTreeMap<String, TypeDecl> {
         let decl = TypeDecl {
             generics: info.generics.clone(),
             kind: TypeDeclKind::Enum(variants),
-            use_once: info.use_once.is_some(),
+            use_once: items.use_once_of(&Ty::named(name)),
         };
         (name.clone(), decl)
     });

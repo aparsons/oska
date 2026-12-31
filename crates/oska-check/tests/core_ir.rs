@@ -153,13 +153,13 @@ fn structs_enums_and_match_export_to_the_golden_form() {
 
 #[test]
 fn the_export_carries_its_version_and_is_json() {
-    assert_eq!(CORE_IR_VERSION, 7);
+    assert_eq!(CORE_IR_VERSION, 8);
     let json = core_ir::export(&program("fn one() -> Int { 1 }\n"))
         .unwrap_or_else(|refusal| panic!("should export, refused: {refusal}"));
     let value = oska_syntax::parse_json(&json).unwrap_or_else(|e| panic!("{e}: {json}"));
     assert_eq!(
         value.get("core_ir_version").and_then(|v| v.as_u64()),
-        Some(7)
+        Some(8)
     );
     assert_eq!(
         value
@@ -281,21 +281,15 @@ fn a_constant_is_refused() {
 }
 
 #[test]
-fn a_use_once_type_and_a_ref_parameter_are_refused() {
-    assert_refused(
-        "affine struct Token { n: Int }\nfn main(out: Stdout) -> Result<(), IoError> { out.println(\"x\") }\n",
-        "the use-once struct `Token`",
-        "affine struct Token { n: Int }",
-    );
-    assert_refused(
-        "linear struct Ticket { n: Int }\nfn main(out: Stdout) -> Result<(), IoError> { out.println(\"x\") }\n",
-        "the use-once struct `Ticket`",
-        "linear struct Ticket { n: Int }",
-    );
-    assert_refused(
-        "struct Plain { n: Int }\nfn read(ref p: Plain) -> Int { p.n }\nfn main(out: Stdout) -> Result<(), IoError> { out.println(\"x\") }\n",
-        "the `ref` parameter of `read`",
-        "read",
+fn use_once_types_and_ref_parameters_export_to_the_golden_form() {
+    assert_golden(
+        "ownership",
+        "affine struct Token { n: Int }\n\
+         linear struct Ticket { n: Int }\n\
+         struct Holder { t: Token }\n\
+         struct Plain { n: Int }\n\
+         fn read(ref p: Plain) -> Int { p.n }\n\
+         fn spend(t: Token) -> Int { t.n }\n",
     );
 }
 

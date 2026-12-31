@@ -92,6 +92,41 @@ mutual
     | .mk _ _ b :: arms => max (Expr.uses R s b) (Expr.usesBodies R s arms)
 end
 
+theorem findFunction_mem' : ∀ (fs : List Function) (name : String) (f : Function),
+    findFunction fs name = some f → f ∈ fs
+  | [], _, _, h => by simp [findFunction] at h
+  | g :: fs, name, f, h => by
+    unfold findFunction at h
+    by_cases hg : g.name = name
+    · simp [hg] at h
+      subst h
+      exact List.mem_cons_self
+    · simp [hg] at h
+      exact List.mem_cons_of_mem _ (findFunction_mem' fs name f h)
+
+/-- The `ref` parameters of a program, as `uses` reads them: argument `i` of
+a call of `f` (a mutating method's receiver first) is borrowed when that
+parameter is `ref`. -/
+def refParams (P : Program) : RefParams := fun f i =>
+  match P.find? f with
+  | some fn => ((fn.allParams)[i]?.map (·.isRef)).getD false
+  | none => false
+
+/-- A program with no `ref` parameter borrows nothing. -/
+theorem refParams_none (P : Program) (h : ∀ fn ∈ P.functions, ∀ p ∈ fn.allParams, p.isRef = false)
+    (f : String) (i : Nat) : refParams P f i = false := by
+  unfold refParams
+  cases hf : P.find? f with
+  | none => rfl
+  | some fn =>
+    have hmem : fn ∈ P.functions := by
+      unfold Program.find? at hf
+      exact findFunction_mem' _ _ _ hf
+    simp only
+    cases hp : (fn.allParams)[i]? with
+    | none => rfl
+    | some p => simp [h fn hmem p (List.mem_of_getElem? hp)]
+
 /-- A slot of a use-once type is used at most once on every path: the
 affine discipline (E0448 on a second move; a closure that captures a use-once value is E0449 and never reaches this count). -/
 def AffineOk (R : RefParams) (s : Nat) (body : Expr) : Prop :=

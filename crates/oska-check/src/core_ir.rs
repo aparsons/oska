@@ -59,14 +59,16 @@
 //! when absent, never written as `null`.
 //!
 //! ```text
-//! program  = {"core_ir_version": 7, "types": [typedecl...],
+//! program  = {"core_ir_version": 8, "types": [typedecl...],
 //!             "functions": [function...]}
 //! typedecl = {"kind": "Struct", "name": NAME, "fields": [type...]}
 //!          | {"kind": "Enum", "name": NAME, "variants": [variant...]}
+//!            (each also has "marker": "affine" | "linear" when the type is
+//!            use-once: it is moved, never copied, ADR 0082)
 //! variant  = {"name": NAME, "fields": [type...]}
 //! function = {"name": NAME, "receiver"?: NAME, "params": [param...],
 //!             "ret": type, "body": expr}
-//! param    = {"type": type, "binds": BOOL}
+//! param    = {"type": type, "binds": BOOL, "ref"?: true}
 //! type     = "Int" | "Bool" | "()" | "String" | "Path" | "IoError"
 //!          | CAPABILITY | NAME
 //!          | {"kind": "Fn", "cap": BOOL, "params": [type...], "ret": type}
@@ -237,7 +239,7 @@ use crate::program::{
 };
 
 /// The version of the core IR [`export`] writes.
-pub const CORE_IR_VERSION: u64 = 7;
+pub const CORE_IR_VERSION: u64 = 8;
 
 /// The built-in calls of Oska Core, by the checker's qualified name: the
 /// effects on a capability, attenuation, `Path`, the `Result` of an
@@ -318,7 +320,7 @@ pub fn export(program: &Program) -> Result<String, Refusal> {
                 program
                     .types
                     .get(&d.name)
-                    .is_some_and(|decl| decl.generics.is_empty() && !decl.use_once)
+                    .is_some_and(|decl| decl.generics.is_empty())
             })
             .map(|d| d.name.clone())
             .collect(),
@@ -540,11 +542,6 @@ impl Core<'_> {
         if !decl.generics.is_empty() {
             return refuse(format!("the generic {kind} `{}`", d.name), d.span);
         }
-        // The Lean model has the move rule, but the export does not carry
-        // the marker yet (ADR 0082, ticket #1386).
-        if decl.use_once {
-            return refuse(format!("the use-once {kind} `{}`", d.name), d.span);
-        }
         // A field has no span of its own here: its type is refused at the
         // declaration.
         let fields = |fields: &[crate::program::Field]| -> Result<Json, Refusal> {
@@ -555,12 +552,12 @@ impl Core<'_> {
                     .collect::<Result<_, _>>()?,
             ))
         };
-        Ok(Some(match &decl.kind {
-            TypeDeclKind::Struct(fs) => node(
+        let (kind, mut members) = match &decl.kind {
+            TypeDeclKind::Struct(fs) => (
                 "Struct",
                 vec![("name", Json::Str(d.name.clone())), ("fields", fields(fs)?)],
             ),
-            TypeDeclKind::Enum(variants) => node(
+            TypeDeclKind::Enum(variants) => (
                 "Enum",
                 vec![
                     ("name", Json::Str(d.name.clone())),
@@ -580,7 +577,16 @@ impl Core<'_> {
                     ),
                 ],
             ),
-        }))
+        };
+        // A use-once type says so, and only then (ADR 0082).
+        if let Some(marker) = decl.use_once {
+            let marker = match marker {
+                oska_syntax::ast::UseOnce::Affine => "affine",
+                oska_syntax::ast::UseOnce::Linear => "linear",
+            };
+            members.push(("marker", Json::Str(marker.to_string())));
+        }
+        Ok(Some(node(kind, members)))
     }
 
     fn function(&self, f: &Function) -> Result<Json, Refusal> {
@@ -594,9 +600,6 @@ impl Core<'_> {
         }
         if !f.generics.is_empty() {
             return refuse(format!("the generic function `{}`", f.name), f.span);
-        }
-        if f.params.iter().any(|p| p.by_ref) {
-            return refuse(format!("the `ref` parameter of `{}`", f.name), f.span);
         }
         // A method takes `self` as its first parameter, slot 0, and a
         // mutating method as its receiver, var 0 of its body.
@@ -668,10 +671,12 @@ impl Core<'_> {
                     if p.binds {
                         self.bind_slots(1);
                     }
-                    Ok(Json::Obj(vec![
-                        ("type", ty),
-                        ("binds", Json::Bool(p.binds)),
-                    ]))
+                    let mut members = vec![("type", ty), ("binds", Json::Bool(p.binds))];
+                    // A `ref` parameter says so, and only then (ADR 0082).
+                    if p.by_ref {
+                        members.push(("ref", Json::Bool(true)));
+                    }
+                    Ok(Json::Obj(members))
                 })
                 .collect::<Result<_, Refusal>>()?,
         ))

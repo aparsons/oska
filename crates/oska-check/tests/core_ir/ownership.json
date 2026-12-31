@@ -1,0 +1,36 @@
+{
+  "core_ir_version": 8,
+  "types": [
+    {"kind": "Struct", "name": "Token", "fields": ["Int"], "marker": "affine"},
+    {"kind": "Struct", "name": "Ticket", "fields": ["Int"], "marker": "linear"},
+    {
+      "kind": "Struct",
+      "name": "Holder",
+      "fields": ["Token"],
+      "marker": "affine"
+    },
+    {"kind": "Struct", "name": "Plain", "fields": ["Int"]}
+  ],
+  "functions": [
+    {
+      "name": "read",
+      "params": [{"type": "Plain", "binds": true, "ref": true}],
+      "ret": "Int",
+      "body": {
+        "kind": "Block",
+        "stmts": [],
+        "value": {"kind": "Field", "base": {"kind": "Local", "slot": 0}, "index": 0}
+      }
+    },
+    {
+      "name": "spend",
+      "params": [{"type": "Token", "binds": true}],
+      "ret": "Int",
+      "body": {
+        "kind": "Block",
+        "stmts": [],
+        "value": {"kind": "Field", "base": {"kind": "Local", "slot": 0}, "index": 0}
+      }
+    }
+  ]
+}
