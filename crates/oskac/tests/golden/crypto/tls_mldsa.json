@@ -32,8 +32,7 @@
       },
       "properties": [
         {"name": "oska:quantum-status", "value": "quantum-vulnerable"},
-        {"name": "oska:policy-verdict", "value": "allowed"},
-        {"name": "oska:capability", "value": "Random"}
+        {"name": "oska:policy-verdict", "value": "allowed"}
       ]
     },
     {
@@ -54,8 +53,7 @@
       },
       "properties": [
         {"name": "oska:quantum-status", "value": "quantum-vulnerable"},
-        {"name": "oska:policy-verdict", "value": "allowed"},
-        {"name": "oska:capability", "value": "Random"}
+        {"name": "oska:policy-verdict", "value": "allowed"}
       ]
     },
     {
@@ -76,8 +74,7 @@
       },
       "properties": [
         {"name": "oska:quantum-status", "value": "quantum-vulnerable"},
-        {"name": "oska:policy-verdict", "value": "allowed"},
-        {"name": "oska:capability", "value": "Random"}
+        {"name": "oska:policy-verdict", "value": "allowed"}
       ]
     },
     {
@@ -121,8 +118,7 @@
       },
       "properties": [
         {"name": "oska:quantum-status", "value": "quantum-safe"},
-        {"name": "oska:policy-verdict", "value": "allowed"},
-        {"name": "oska:capability", "value": "Random"}
+        {"name": "oska:policy-verdict", "value": "allowed"}
       ]
     },
     {
@@ -143,8 +139,7 @@
       },
       "properties": [
         {"name": "oska:quantum-status", "value": "quantum-vulnerable"},
-        {"name": "oska:policy-verdict", "value": "allowed"},
-        {"name": "oska:capability", "value": "Random"}
+        {"name": "oska:policy-verdict", "value": "allowed"}
       ]
     },
     {
@@ -165,8 +160,7 @@
       },
       "properties": [
         {"name": "oska:quantum-status", "value": "quantum-vulnerable"},
-        {"name": "oska:policy-verdict", "value": "allowed"},
-        {"name": "oska:capability", "value": "Random"}
+        {"name": "oska:policy-verdict", "value": "allowed"}
       ]
     }
   ]

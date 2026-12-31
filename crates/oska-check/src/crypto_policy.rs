@@ -211,9 +211,9 @@ fn each_reach(
     let mut visit = |name: &str, root: &crate::program::Expr| {
         let _ = walk(root, &mut |v| {
             if let Visit::Callee(callee, span) = v {
-                let random = takes_random(program, callee);
                 for algorithm in reach.of_callee(callee) {
                     if seen.insert((span, algorithm.clone())) {
+                        let random = takes_random(program, callee, &algorithm);
                         found(name, span, &algorithm, random);
                     }
                 }
@@ -233,12 +233,16 @@ fn each_reach(
     }
 }
 
-/// Whether `callee` is a function with a `Random` parameter, such as
-/// hedged signing.
-fn takes_random(program: &Program, callee: &Callee) -> bool {
+/// Whether `callee` is the function that does `algorithm` and has a
+/// `Random` parameter, as hedged signing does. A function that only passes
+/// `Random` on to something else does not count.
+fn takes_random(program: &Program, callee: &Callee, algorithm: &Algorithm) -> bool {
     let Callee::Function(name) = callee else {
         return false;
     };
+    if program.algorithms.get(name) != Some(algorithm) {
+        return false;
+    }
     program.functions.get(name).is_some_and(|function| {
         function
             .params

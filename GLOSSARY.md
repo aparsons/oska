@@ -324,7 +324,7 @@ A run of consecutive live records in a merged segment that share one label and o
 _Avoid_: chunk, page
 
 **Checkpoint key**:
-The key that signs a store's checkpoint: Ed25519, or ML-DSA-65 for a store made with `new_mldsa` (ADR 0053 amendment). It is held by the checkpoint capability and its public half is named in the store's marker. It is replaced on purpose with `store.replace_key`, or with a key recovery when it is lost.
+The key that signs a store's checkpoint: Ed25519, or ML-DSA-65 for a store made with `new_mldsa`, or ML-DSA-87 for one made with `new_mldsa87` (ADR 0053 amendment). It is held by the checkpoint capability and its public half is named in the store's marker. It is replaced on purpose with `store.replace_key`, or with a key recovery when it is lost.
 _Avoid_: signing key, store key (that is the key that seals records)
 
 **Key recovery**:

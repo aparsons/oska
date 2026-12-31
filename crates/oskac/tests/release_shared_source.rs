@@ -5,7 +5,10 @@
 //! between `// BEGIN shared` and `// END shared`. This fails when the two
 //! copies differ (#1485).
 
-#![expect(clippy::expect_used, reason = "test code: a failed expect fails")]
+#![expect(
+    clippy::expect_used,
+    reason = "test code: a failed expect fails the test"
+)]
 
 use std::path::Path;
 
@@ -36,6 +39,10 @@ fn the_release_verifier_and_the_update_checker_share_one_text() {
         "copied",
         "parse_mldsa_key",
         "verify_mldsa",
+        "sums_lines",
+        "is_hex",
+        "is_digit",
+        "hex_value",
     ] {
         assert!(
             verifier.contains(&format!("\nfn {name}(")),
