@@ -30,146 +30,15 @@
 
 mod common;
 mod differential;
+mod self_check_support;
 mod update_site;
 
-use std::path::PathBuf;
 use std::process::Command;
 
-use common::portable::{json_path, output_of, set_home, Scratch};
+use common::portable::{output_of, set_home};
 use common::Json;
+use self_check_support::{check, genuine_digest, identity, Run, NOW};
 use update_site::{here, json, str_of, test_oskac, Server};
-
-/// One `oskac self check` run: a scratch home with a "running" executable
-/// and, optionally, a receipt.
-struct Run {
-    home: Scratch,
-    exe: PathBuf,
-    port: u16,
-    chain_root: String,
-    version: &'static str,
-    now: &'static str,
-}
-
-/// The digest of the fixture executable `exe/genuine`, from the fixture's
-/// signed `SHA256SUMS`.
-fn genuine_digest() -> String {
-    let sums = std::fs::read_to_string(here(
-        "tests/fixtures/update/site/ok/releases/v0.6.0/SHA256SUMS",
-    ))
-    .expect("the fixture SHA256SUMS");
-    sums.lines()
-        .nth(1)
-        .and_then(|l| l.split_whitespace().next())
-        .expect("a digest")
-        .to_string()
-}
-
-const NOW: &str = "1800000000";
-
-/// Requests of a check against an `mldsa_*` site: the index, SHA256SUMS and
-/// its two signatures.
-const MLDSA_REQUESTS: usize = 5;
-
-impl Run {
-    fn new(name: &str, port: u16, exe: &str) -> Run {
-        let home = Scratch::new("self-check", name);
-        let target = home.path().join("oskac-fixture");
-        std::fs::copy(here("tests/fixtures/update/exe").join(exe), &target).expect("the fixture");
-        Run {
-            exe: target,
-            home,
-            port,
-            chain_root: std::fs::read_to_string(here("tests/tls/pki/root.hex"))
-                .expect("the test root")
-                .trim()
-                .to_string(),
-            version: "0.6.0",
-            now: NOW,
-        }
-    }
-
-    fn receipt_path(&self) -> PathBuf {
-        self.home.path().join(".oska").join("receipt.json")
-    }
-
-    /// An installer-style receipt that records the fixture executable.
-    fn receipt(&self, serial: u64) -> &Run {
-        let dir = self.home.path().join(".oska");
-        std::fs::create_dir_all(&dir).expect("the Oska home");
-        let text = format!(
-            "{{\n  \"schema\": 1,\n  \"version\": \"{}\",\n  \"sha256\": \"{}\",\n  \"index_serial\": {serial},\n  \"files\": [\n    {{\"path\": {}, \"kind\": \"binary\", \"sha256\": \"{}\"}}\n  ]\n}}\n",
-            self.version,
-            genuine_digest(),
-            json_path(&self.exe),
-            genuine_digest()
-        );
-        std::fs::write(self.receipt_path(), text).expect("the receipt");
-        self
-    }
-
-    fn oskac(&self, args: &[&str]) -> (i32, String, String) {
-        let key = std::fs::read_to_string(here("tests/fixtures/update/test_key.pub"))
-            .expect("the test key");
-        let mut command = Command::new(test_oskac());
-        set_home(&mut command, self.home.path())
-            .env("OSKA_HOME", self.home.path().join(".oska"))
-            .env("OSKAC_TEST_SITE_PORT", self.port.to_string())
-            .env("OSKAC_TEST_SITE_ROOT", &self.chain_root)
-            .env("OSKAC_TEST_SITE_KEY", key.trim())
-            .env(
-                "OSKAC_TEST_SITE_MLDSA_KEY",
-                std::fs::read_to_string(here("tests/fixtures/update/test_mldsa_key.pub"))
-                    .expect("the ML-DSA test key")
-                    .trim(),
-            )
-            .env("OSKAC_TEST_NOW", self.now)
-            .env("OSKAC_TEST_VERSION", self.version)
-            .env("OSKAC_TEST_EXE", &self.exe)
-            .env("OSKAC_TEST_ASSETS", "oskac-fixture")
-            .arg("self")
-            .args(args);
-        let out = output_of(&mut command);
-        (
-            out.status.code().expect("an exit code"),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        )
-    }
-
-    fn serial_in_receipt(&self) -> String {
-        let text = std::fs::read_to_string(self.receipt_path()).expect("the receipt");
-        Json::parse(&text)
-            .get("index_serial")
-            .map(|v| format!("{v:?}"))
-            .unwrap_or_default()
-    }
-}
-
-fn identity(value: &Json) -> &Json {
-    value.get("identity").expect("an identity")
-}
-
-/// A check against the fixture site `site` that expects `requests`
-/// requests, with a receipt of serial `serial` when it is given.
-fn check(
-    name: &str,
-    site: &str,
-    exe: &str,
-    serial: Option<u64>,
-    requests: usize,
-    args: &[&str],
-    tweak: impl FnOnce(&mut Run),
-) -> (Run, (i32, String, String)) {
-    let server = Server::start("site", "chain_good.hex", site, requests);
-    let mut run = Run::new(name, server.port, exe);
-    if let Some(serial) = serial {
-        run.receipt(serial);
-    }
-    tweak(&mut run);
-    let answer = run.oskac(args);
-    assert_eq!(server.served(), requests, "the number of requests");
-    (run, answer)
-}
 
 #[test]
 fn an_update_exists_and_the_binary_is_genuine() {
@@ -401,72 +270,6 @@ fn an_index_changed_after_signing_is_a_bad_index() {
 #[test]
 fn tampered_checksums_are_refused_before_any_line_is_read() {
     refused("sums", "bad_checksums", 1, 4, "bad_checksums", "SHA256SUMS");
-}
-
-// ---- ML-DSA-65 (ADR 0061, ticket #1372) ----------------------------------------------
-//
-// A release from v0.8.2 on must carry SHA256SUMS.mldsa.sig, signed by the
-// pinned ML-DSA-65 key; v0.8.0 and v0.8.1 may lack it; one that has it must
-// verify; releases before v0.8.0 are not asked for it at all.
-
-#[test]
-fn a_release_signed_with_both_keys_is_genuine() {
-    let (_, (code, out, _)) = check(
-        "mldsa-ok",
-        "mldsa_ok",
-        "genuine",
-        Some(3),
-        MLDSA_REQUESTS,
-        &["check", "--format=json"],
-        |run| run.version = "0.8.2",
-    );
-    assert_eq!(code, 0, "{out}");
-    let who = identity(&json(&out)).clone();
-    assert_eq!(str_of(&who, "state"), "genuine", "{out}");
-}
-
-#[test]
-fn a_release_inside_the_window_may_have_only_the_ed25519_signature() {
-    let (_, (code, out, _)) = check(
-        "mldsa-window",
-        "mldsa_window",
-        "genuine",
-        Some(3),
-        MLDSA_REQUESTS,
-        &["check", "--format=json"],
-        |run| run.version = "0.8.0",
-    );
-    assert_eq!(code, 0, "{out}");
-}
-
-fn mldsa_refused(name: &str, site: &str, wording: &str) {
-    let (_, (status, out, _)) = check(
-        name,
-        site,
-        "genuine",
-        Some(3),
-        MLDSA_REQUESTS,
-        &["check", "--format=json"],
-        |run| run.version = "0.8.2",
-    );
-    assert_eq!(status, 1, "{out}");
-    let v = json(&out);
-    assert_eq!(str_of(&v, "error"), "bad_checksums", "{out}");
-    assert!(str_of(&v, "message").contains(wording), "{out}");
-}
-
-#[test]
-fn a_release_after_the_window_without_the_ml_dsa_signature_is_refused() {
-    mldsa_refused(
-        "mldsa-missing",
-        "mldsa_missing",
-        "must carry SHA256SUMS.mldsa.sig",
-    );
-}
-
-#[test]
-fn an_ml_dsa_signature_changed_after_signing_is_refused() {
-    mldsa_refused("mldsa-bad", "mldsa_bad", "not signed with ML-DSA-65");
 }
 
 #[test]
