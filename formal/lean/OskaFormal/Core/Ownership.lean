@@ -517,12 +517,134 @@ mutual
         Expr.usesBodies_subst R hv i arms]
 end
 
+theorem lowUsesBorrowed_nonlocal (R : RefParams) (s : Nat) {a : Expr}
+    (h : ∀ n, a ≠ .local_ n) : Expr.lowUsesBorrowed R s a = Expr.lowUses R s a := by
+  cases a with
+  | local_ n => exact absurd rfl (h n)
+  | _ => simp [Expr.lowUsesBorrowed]
+
+mutual
+  /-- The same for the lower bound. -/
+  theorem Expr.lowUses_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat) :
+      ∀ e : Expr, Expr.lowUses R i (Expr.subst v e) = Expr.lowUses R (i + 1) e
+    | .unit | .int _ | .bool _ | .str _ | .path _ | .cap _ _ | .ioError
+    | .var_ _ | .scopeHandle | .taskHandle _ => by simp [Expr.subst, Expr.lowUses]
+    | .local_ 0 => by simp [Expr.subst, Expr.lowUses, (hv i).2]
+    | .local_ (n + 1) => by simp [Expr.subst, Expr.lowUses]
+    | .result _ e => by simp only [Expr.subst, Expr.lowUses]; exact Expr.lowUses_subst R hv i e
+    | .try_ e _ => by simp only [Expr.subst, Expr.lowUses]; exact Expr.lowUses_subst R hv i e
+    | .frame e => by simp only [Expr.subst, Expr.lowUses]; exact Expr.lowUses_subst R hv i e
+    | .neg e => by simp only [Expr.subst, Expr.lowUses]; exact Expr.lowUses_subst R hv i e
+    | .not e => by simp only [Expr.subst, Expr.lowUses]; exact Expr.lowUses_subst R hv i e
+    | .field e _ => by simp only [Expr.subst, Expr.lowUses]; exact Expr.lowUses_subst R hv i e
+    | .scope e => by simp only [Expr.subst, Expr.lowUses]; exact Expr.lowUses_subst R hv i e
+    | .binary _ l r => by
+      simp only [Expr.subst, Expr.lowUses, Expr.lowUses_subst R hv i l, Expr.lowUses_subst R hv i r]
+    | .cell w b => by
+      simp only [Expr.subst, Expr.lowUses, Expr.lowUses_subst R hv i w, Expr.lowUses_subst R hv i b]
+    | .method _ w b => by
+      simp only [Expr.subst, Expr.lowUses, Expr.lowUses_subst R hv i w, Expr.lowUses_subst R hv i b]
+    | .call f args => by
+      simp only [Expr.subst, Expr.lowUses]
+      exact Expr.lowUsesCall_subst R hv i f 0 args
+    | .construct _ _ fs => by
+      simp only [Expr.subst, Expr.lowUses]; exact Expr.lowUsesList_subst R hv i fs
+    | .builtin _ args => by
+      simp only [Expr.subst, Expr.lowUses]; exact Expr.lowUsesList_subst R hv i args
+    | .mutCall _ _ args => by
+      simp only [Expr.subst, Expr.lowUses]; exact Expr.lowUsesList_subst R hv i args
+    | .callValue c args => by
+      simp only [Expr.subst, Expr.lowUses, Expr.lowUses_subst R hv i c, Expr.lowUsesList_subst R hv i args]
+    | .scopeRun ts b => by
+      simp only [Expr.subst, Expr.lowUses, Expr.lowUsesList_subst R hv i ts, Expr.lowUses_subst R hv i b]
+    | .if_ c t e => by
+      simp only [Expr.subst, Expr.lowUses, Expr.lowUses_subst R hv i c, Expr.lowUses_subst R hv i t,
+        Expr.lowUsesOpt_subst R hv i e]
+    | .block ss val => by
+      simp only [Expr.subst, Expr.lowUses, Expr.lowUsesStmts_subst R hv i ss,
+        Expr.lowUsesOpt_subst R hv i val]
+    | .match_ sc arms => by
+      simp only [Expr.subst, Expr.lowUses, Expr.lowUses_subst R hv i sc,
+        Expr.lowUsesBodies_subst R hv i arms]
+    | .closure ps 0 cs cf ret body => by
+      simp [Expr.subst, Expr.lowUses]
+    | .closure ps (h + 1) cs cf ret body => by
+      simp only [Expr.subst, Expr.lowUses, shiftCaptures_contains]
+      by_cases hc : cs.contains (i + 1) = true
+      · by_cases hl : i < h
+        · have : i + 1 < h + 1 := by omega
+          simp [hl, this]
+        · have : ¬ i + 1 < h + 1 := by omega
+          simp [hl, this]
+      · simp
+
+  theorem Expr.lowUsesCall_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat)
+      (f : String) :
+      ∀ (k : Nat) (args : List Expr),
+        Expr.lowUsesCall R i f k (Expr.substList v args) = Expr.lowUsesCall R (i + 1) f k args
+    | _, [] => by simp [Expr.substList, Expr.lowUsesCall]
+    | k, a :: rest => by
+      simp only [Expr.substList, Expr.lowUsesCall, Expr.lowUsesCall_subst R hv i f (k + 1) rest]
+      have hb : Expr.lowUsesBorrowed R i (Expr.subst v a) = Expr.lowUsesBorrowed R (i + 1) a := by
+        by_cases hl : ∃ n, a = .local_ n
+        · obtain ⟨n, rfl⟩ := hl
+          cases n <;> simp [Expr.subst, Expr.lowUsesBorrowed, lowUsesBorrowed_closed R hv]
+        · have hn : ∀ n, a ≠ .local_ n := fun n h => hl ⟨n, h⟩
+          rw [lowUsesBorrowed_nonlocal R _ (subst_nonlocal v hn), lowUsesBorrowed_nonlocal R _ hn]
+          exact Expr.lowUses_subst R hv i a
+      rw [hb, Expr.lowUses_subst R hv i a]
+
+  theorem Expr.lowUsesList_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat) :
+      ∀ es : List Expr, Expr.lowUsesList R i (Expr.substList v es) = Expr.lowUsesList R (i + 1) es
+    | [] => by simp [Expr.substList, Expr.lowUsesList]
+    | e :: es => by
+      simp only [Expr.substList, Expr.lowUsesList, Expr.lowUses_subst R hv i e,
+        Expr.lowUsesList_subst R hv i es]
+
+  theorem Expr.lowUsesOpt_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat) :
+      ∀ e : Option Expr, Expr.lowUsesOpt R i (Expr.substOpt v e) = Expr.lowUsesOpt R (i + 1) e
+    | none => by simp [Expr.substOpt, Expr.lowUsesOpt]
+    | some e => by simp only [Expr.substOpt, Expr.lowUsesOpt]; exact Expr.lowUses_subst R hv i e
+
+  theorem Expr.lowUsesStmts_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat) :
+      ∀ ss : List Stmt, Expr.lowUsesStmts R i (Expr.substStmts v ss) = Expr.lowUsesStmts R (i + 1) ss
+    | [] => by simp [Expr.substStmts, Expr.lowUsesStmts]
+    | .let_ _ _ e :: ss => by
+      simp only [Expr.substStmts, Expr.lowUsesStmts, Expr.lowUses_subst R hv i e,
+        Expr.lowUsesStmts_subst R hv i ss]
+    | .expr e :: ss => by
+      simp only [Expr.substStmts, Expr.lowUsesStmts, Expr.lowUses_subst R hv i e,
+        Expr.lowUsesStmts_subst R hv i ss]
+    | .var_ _ e :: ss => by
+      simp only [Expr.substStmts, Expr.lowUsesStmts, Expr.lowUses_subst R hv i e,
+        Expr.lowUsesStmts_subst R hv i ss]
+    | .assign _ e :: ss => by
+      simp only [Expr.substStmts, Expr.lowUsesStmts, Expr.lowUses_subst R hv i e,
+        Expr.lowUsesStmts_subst R hv i ss]
+
+  theorem Expr.lowUsesBodies_subst (R : RefParams) {v : Expr} (hv : Closed R v) (i : Nat) :
+      ∀ arms : List Arm,
+        Expr.lowUsesBodies R i (Expr.substArms v arms) = Expr.lowUsesBodies R (i + 1) arms
+    | [] => by simp [Expr.substArms, Expr.lowUsesBodies]
+    | .mk _ _ b :: arms => by
+      simp only [Expr.substArms, Expr.lowUsesBodies, Expr.lowUses_subst R hv i b,
+        Expr.lowUsesBodies_subst R hv i arms]
+end
+
 /-- A closed value put for slot 0 keeps every other slot's affine rule. -/
 theorem AffineOk.subst {R : RefParams} {v : Expr} (hv : Closed R v) {i : Nat} {e : Expr}
     (h : AffineOk R (i + 1) e) : AffineOk R i (Expr.subst v e) := by
   unfold AffineOk at *
   rw [Expr.uses_subst R hv i e]
   exact h
+
+/-- A closed value put for slot 0 keeps every other slot's linear rule. -/
+theorem LinearOk.subst {R : RefParams} {v : Expr} (hv : Closed R v) {i : Nat} {e : Expr}
+    (h : LinearOk R (i + 1) e) : LinearOk R i (Expr.subst v e) := by
+  unfold LinearOk at *
+  rw [Expr.uses_subst R hv i e, Expr.lowUses_subst R hv i e]
+  exact h
+
 
 end Ownership
 end OskaFormal.Core
