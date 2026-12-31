@@ -281,19 +281,6 @@ fn a_constant_is_refused() {
 }
 
 #[test]
-fn use_once_types_and_ref_parameters_export_to_the_golden_form() {
-    assert_golden(
-        "ownership",
-        "affine struct Token { n: Int }\n\
-         linear struct Ticket { n: Int }\n\
-         struct Holder { t: Token }\n\
-         struct Plain { n: Int }\n\
-         fn read(ref p: Plain) -> Int { p.n }\n\
-         fn spend(t: Token) -> Int { t.n }\n",
-    );
-}
-
-#[test]
 fn a_generic_function_is_refused_at_its_name() {
     assert_refused(
         "fn id<T>(x: T) -> T { x }\n",

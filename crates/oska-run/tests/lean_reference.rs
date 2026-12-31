@@ -51,7 +51,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 /// The fewest runtime test programs the comparison must cover, as many as
 /// it covered when it was written. Raise it as Oska Core grows, so that a
 /// regression that makes the export refuse nearly everything fails.
-const MIN_COVERED: usize = 45;
+const MIN_COVERED: usize = 46;
 
 /// The program path a run gets as `args[0]`.
 const PROGRAM_PATH: &str = "prog.osk";
