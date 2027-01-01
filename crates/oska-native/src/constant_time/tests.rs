@@ -503,12 +503,13 @@ fn a_loop_bound_on_a_public_length_is_fine_and_on_a_secret_is_not() {
 /// Programs through the whole pipeline: lowering, the optimizer, the
 /// guard, and each target's instruction selection.
 mod programs {
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     use oska_check::limits::Limits;
 
     use super::super::secrets;
-    use crate::ir::{Inst, Module};
+    use crate::inspect::inspect;
+    use crate::ir::Module;
     use crate::{lower, Target};
 
     /// Every operation on a secret, called from `main`.
@@ -629,42 +630,26 @@ mod programs {
         assert!(lower(src, Target::LinuxX86_64).is_ok(), "fixed, it builds");
     }
 
-    /// The machine code `src` lowers to for `target`, inspected: every
-    /// instruction that reads a secret has no conditional branch, and reads
-    /// or writes memory only in the stack frame, unless it is a load, store
-    /// or call, whose address the guard has shown is public. Returns how
-    /// many such instructions each function has.
-    fn inspect_secret_code(src: &str, target: Target) -> HashMap<String, usize> {
-        let module = lower(src, target).expect("it lowers");
-        let marked = secrets(&module.functions).expect("the code is constant-time");
-        let selected = target.trace(&module);
-        let mut inspected: HashMap<String, usize> = HashMap::new();
-        for ((function, marked), selected) in module.functions.iter().zip(&marked).zip(&selected) {
-            for (inst, code) in function.insts.iter().zip(selected) {
-                if !inst.uses().iter().any(|&t| marked[t as usize]) {
-                    continue;
-                }
-                *inspected.entry(function.name.clone()).or_default() += 1;
-                let at = format!("{target:?}, `{}`: {inst:?}", function.name);
-                assert_eq!(code.conditional_branches, 0, "{at}");
-                let addressed = matches!(
-                    inst,
-                    Inst::Load { .. }
-                        | Inst::Store { .. }
-                        | Inst::Call { .. }
-                        | Inst::CallIndirect { .. }
-                );
-                if !addressed {
-                    assert_eq!(code.other_accesses, 0, "{at}");
-                }
-            }
-        }
+    /// The machine code `src` lowers to for `target`, inspected
+    /// (`inspect.rs`): every instruction that reads a secret has no
+    /// conditional branch, and reads or writes memory only in the stack
+    /// frame, unless it is a load, store or call, whose address the guard
+    /// has shown is public. Returns how many such instructions each
+    /// function has.
+    fn inspect_secret_code(src: &str, target: Target) -> BTreeMap<String, usize> {
+        let report = oska_check::check_module(src);
+        assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+        let program = report.program.expect("the program should check");
+        let found = inspect(&program, target, false).expect("it lowers");
+        assert!(
+            found.violations.is_empty(),
+            "{}",
+            found.violations.join("\n")
+        );
         // The trace sees branches and loads where public values decide
         // them, so it would see them where a secret did.
-        let all = selected.iter().flatten();
-        assert!(all.clone().any(|code| code.conditional_branches > 0));
-        assert!(all.clone().any(|code| code.other_accesses > 0));
-        inspected
+        assert!(found.conditional_branches > 0 && found.other_accesses > 0);
+        found.functions
     }
 
     /// On aarch64 and on x86_64, for every target, the machine code of

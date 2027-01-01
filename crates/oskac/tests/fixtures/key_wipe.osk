@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: Apache-2.0
+// The program `native_key_wipe.rs` builds (ticket #1361): each function
+// lets a key go out of scope another way. It prints a label and waits on
+// stdin where the test reads its memory. A key's 64 bytes are a pattern
+// of its number `p`, built as it runs, so the executable holds no copy.
+
+affine struct Holder { key: CryptoKey<64> }
+
+fn source(p: Int) -> Secret<Bytes> {
+    var out = Bytes.zeroed(64)
+    var at = 0
+    while at < 64 {
+        out.set(at, ((at * (2 * p + 3) + 17 * p + 101) % 251).to_u8())
+        at = at + 1
+    }
+    Secret.new(out)
+}
+
+fn take(p: Int) -> CryptoKey<64> {
+    let made: Result<CryptoKey<64>, KeyLengthError> = CryptoKey.take(source(p))
+    match made {
+        Ok(k) => k
+        Err(_) => todo()
+    }
+}
+
+// A key of pattern `p`, whose object is the only copy: `take` does not wipe
+// the bytes of its source, so a buffer of zeros takes their freed block.
+fn key(p: Int) -> CryptoKey<64> {
+    let made = take(p)
+    let _scrub = Bytes.zeroed(64)
+    made
+}
+
+fn pause(io: Stdout, stdin: Stdin, label: String) -> Result<(), IoError> {
+    io.println(label)?
+    let _ = stdin.read_line()
+    Ok(())
+}
+
+fn at_scope_end(io: Stdout, stdin: Stdin) -> Result<(), IoError> {
+    let _k = key(1)
+    pause(io, stdin, "scope held")
+}
+
+fn at_an_early_return(io: Stdout, stdin: Stdin, leave: Bool) -> Result<(), IoError> {
+    let _k = key(2)
+    pause(io, stdin, "return held")?
+    if leave {
+        return Ok(())
+    }
+    pause(io, stdin, "not reached")
+}
+
+fn consume(k: CryptoKey<64>, io: Stdout, stdin: Stdin) -> Result<(), IoError> {
+    pause(io, stdin, "moved held")
+}
+
+fn in_a_struct(io: Stdout, stdin: Stdin) -> Result<(), IoError> {
+    let _h = Holder(key: key(4))
+    pause(io, stdin, "struct held")
+}
+
+fn in_a_result(io: Stdout, stdin: Stdin) -> Result<(), IoError> {
+    let _made: Result<CryptoKey<64>, KeyLengthError> = CryptoKey.take(source(5))
+    let _scrub = Bytes.zeroed(64)
+    pause(io, stdin, "result held")
+}
+
+fn duplicated(io: Stdout, stdin: Stdin) -> Result<(), IoError> {
+    let k = key(6)
+    let _second = k.duplicate()
+    pause(io, stdin, "duplicate held")
+}
+
+fn reassigned(io: Stdout, stdin: Stdin) -> Result<(), IoError> {
+    var k = key(7)
+    pause(io, stdin, "first held")?
+    k = key(8)
+    pause(io, stdin, "first replaced")
+}
+
+fn from_a_source_left_in_memory(io: Stdout, stdin: Stdin) -> Result<(), IoError> {
+    let _k = take(9)
+    pause(io, stdin, "source held")
+}
+
+// The `deep_` functions make a copy far down the stack, in frames that
+// nothing runs in again: a word of the key left there stays to be seen.
+fn deep_take(p: Int, n: Int) -> CryptoKey<64> {
+    if n == 0 {
+        return key(p)
+    }
+    deep_take(p, n - 1)
+}
+
+fn deep_duplicate(ref k: CryptoKey<64>, n: Int) -> CryptoKey<64> {
+    if n == 0 {
+        return k.duplicate()
+    }
+    deep_duplicate(k, n - 1)
+}
+
+fn deep_compare(ref a: CryptoKey<64>, ref b: CryptoKey<64>, n: Int) -> Bool {
+    if n == 0 {
+        return a.constant_time_eq(b)
+    }
+    deep_compare(a, b, n - 1)
+}
+
+fn taken_deep() {
+    let _k = deep_take(10, 40)
+}
+
+fn duplicated_deep() {
+    let k = key(11)
+    let _second = deep_duplicate(k, 40)
+}
+
+fn compared_deep() {
+    let a = key(12)
+    let b = key(12)
+    let _same = deep_compare(a, b, 40)
+}
+
+fn main(io: Stdout, stdin: Stdin) -> Result<(), IoError> {
+    taken_deep()
+    pause(io, stdin, "deep take gone")?
+    duplicated_deep()
+    pause(io, stdin, "deep duplicate gone")?
+    compared_deep()
+    pause(io, stdin, "deep compare gone")?
+    at_scope_end(io, stdin)?
+    pause(io, stdin, "scope gone")?
+    at_an_early_return(io, stdin, true)?
+    pause(io, stdin, "return gone")?
+    consume(key(3), io, stdin)?
+    pause(io, stdin, "moved gone")?
+    in_a_struct(io, stdin)?
+    pause(io, stdin, "struct gone")?
+    in_a_result(io, stdin)?
+    pause(io, stdin, "result gone")?
+    duplicated(io, stdin)?
+    pause(io, stdin, "duplicate gone")?
+    reassigned(io, stdin)?
+    pause(io, stdin, "second gone")?
+    from_a_source_left_in_memory(io, stdin)?
+    pause(io, stdin, "source left")
+}

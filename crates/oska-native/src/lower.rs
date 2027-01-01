@@ -95,7 +95,7 @@ mod runtime;
 mod select;
 mod steps;
 mod stmts;
-#[cfg(test)]
+#[cfg(any(test, feature = "inspect"))]
 pub(crate) use select::BRANCHY;
 mod lowering;
 #[cfg(test)]

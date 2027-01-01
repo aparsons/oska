@@ -14,3 +14,11 @@ are generated from the Unicode Character Database as the pinned Rust
 toolchain ships it (Unicode 18.0.0 for Rust 1.100.0). Unicode data files and
 software are Copyright (c) 1991-2026 Unicode, Inc. and are distributed under
 the Unicode License v3 (https://www.unicode.org/license.txt).
+
+CycloneDX JSON schemas
+The schemas that the tests check the `oskac crypto` report against
+(crates/oskac/tests/schemas/cyclonedx-1.6/) are the CycloneDX Specification,
+Copyright (c) OWASP Foundation, under the Apache License, Version 2.0 (the
+LICENSE file beside them). jsf-0.82.schema.json is the JSON Signature
+Format schema by Anders Rundgren, as that project ships it, under the same
+license. No released binary holds them.
