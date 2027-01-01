@@ -1275,7 +1275,7 @@ fn pool_submit(runner: Int, argument: Int) {
     var start = 0
     if rt_mem_load64(pool_word(10)) == 0 {
         let started = rt_mem_load64(pool_word(3))
-        if started < rt_mem_load64(pool_word(4)) {
+        if started < pool_room() {
             rt_mem_store64(pool_word(3), rt_mem_add(started, 1))
             start = 1
         }
@@ -1292,6 +1292,48 @@ fn pool_submit(runner: Int, argument: Int) {
     } else {
         let _ = rt_sys_futex(pool_word(11), futex_wake_op(), 1)
     }
+}
+
+// How many workers the pool may have now: the most it was asked for, and
+// one more for each worker that waits for a task (word 14), up to 255
+// more, so that a worker that waits does not take a place from the queue.
+// Read with the pool's lock held.
+fn pool_room() -> Int {
+    var lent = rt_mem_load64(pool_word(14))
+    if lent > 255 {
+        lent = 255
+    }
+    rt_mem_add(rt_mem_load64(pool_word(4)), lent)
+}
+
+// A worker is about to wait for a task: lend its place to the pool, and
+// start a worker for a queued item if none is asleep to take it.
+fn pool_lend_worker() {
+    let lock = pool_word(0)
+    mutex_lock(lock)
+    rt_mem_store64(pool_word(14), rt_mem_add(rt_mem_load64(pool_word(14)), 1))
+    var start = 0
+    if rt_mem_load64(pool_word(1)) != 0 && rt_mem_load64(pool_word(10)) == 0 {
+        let started = rt_mem_load64(pool_word(3))
+        if started < pool_room() {
+            rt_mem_store64(pool_word(3), rt_mem_add(started, 1))
+            start = 1
+        }
+    }
+    mutex_unlock(lock)
+    if start != 0 && pool_start_worker() <= 0 {
+        mutex_lock(lock)
+        rt_mem_store64(pool_word(3), rt_mem_add(rt_mem_load64(pool_word(3)), -1))
+        mutex_unlock(lock)
+    }
+}
+
+// The worker has stopped waiting: take its place back.
+fn pool_take_back_worker() {
+    let lock = pool_word(0)
+    mutex_lock(lock)
+    rt_mem_store64(pool_word(14), rt_mem_add(rt_mem_load64(pool_word(14)), -1))
+    mutex_unlock(lock)
 }
 
 // Start one worker thread: its own stack (as the program's), block and
@@ -6333,7 +6375,16 @@ pub fn task_sleep(owner: Int, until: Int, seen: Int) {
     if until != 0 {
         word = rt_mem_add(until, 40)
     }
+    // A worker that waits gives its place to another (ADR 0046: waiting
+    // parks), so a chain of joins cannot use up the pool.
+    let worker = thread_word(5) != 0
+    if worker {
+        pool_lend_worker()
+    }
     let _ = rt_sys_futex(word, futex_wait_op(), rt_mem_sub(seen, 1))
+    if worker {
+        pool_take_back_worker()
+    }
 }
 
 // ---- A panic in a task that runs on a worker -----------------------------
