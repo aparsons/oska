@@ -19,6 +19,10 @@ oska-check = { path = "../oska-check" }
 oska-native = { path = "../oska-native" }
 oska-syntax = { path = "../oska-syntax" }
 
+[dev-dependencies]
+# The constant-time tests look at the generated machine code.
+oska-native = { path = "../oska-native", features = ["inspect"] }
+
 [features]
 # Test builds only (spec #230): points the update checker at the loopback
 # TLS test server and the test key. The CLI tests build `oskac` with it into
