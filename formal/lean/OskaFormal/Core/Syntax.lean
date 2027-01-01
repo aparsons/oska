@@ -419,11 +419,20 @@ inductive Pattern where
   | construct (type : String) (variant : Option String) (fields : List Pattern)
   | result (isOk : Bool) (ok err : Ty) (value : Pattern)
 
+/-- The use-once marker of a struct or enum (ADR 0082). -/
+inductive Marker where
+  | affine
+  | linear
+  deriving DecidableEq, Repr
+
 /-- A parameter of a function or closure: its type, and whether it binds
 a slot. -/
 structure Param where
   type : Ty
   binds : Bool
+  /-- A `ref` parameter reads its argument in place and does not move it
+  (ADR 0082). Core IR version 8 carries it; `Ownership.lean` uses it. -/
+  isRef : Bool := false
 
 /-- A place: the var `var` and the path of struct fields `fields` in it,
 outermost first. Core IR's `{"var": N, "fields": [N...]}`. -/
@@ -548,6 +557,10 @@ functions, each in source order. -/
 structure Program where
   types : List TypeDecl
   functions : List Function
+  /-- The types that are use-once, by name, with their marker; the others
+  are not listed. Core IR version 8 carries it. The semantics copy values,
+  so it changes no run; `Ownership.lean` reads it. -/
+  markers : List (String × Marker) := []
 
 /-- The first function of `name` in a list. -/
 def findFunction : List Function → String → Option Function
