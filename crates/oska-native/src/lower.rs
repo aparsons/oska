@@ -349,8 +349,8 @@ pub fn program_workers(
     dns_test_hooks: bool,
     workers: usize,
 ) -> Result<ir::Module, Diagnostic> {
-    // Only a run of `main` on Linux x86-64 without a limit is built for
-    // threads (ADR 0046); a count of 1 or less runs everything in order.
+    // Only a run of `main` on Linux without a limit is built for threads
+    // (ADR 0046); a count of 1 or less runs everything in order.
     let extra = if kind == Entry::Main {
         worker_threads(target, limits, workers)
     } else {
@@ -376,10 +376,12 @@ const MOST_WORKERS: usize = 255;
 /// The workers a build of `main` for `target` under `limits` gets when
 /// `workers` is the most it may start, as the interpreter's `--workers`
 /// counts them (1 means none): 0 when the build is not for threads (not
-/// Linux x86-64, or a run under a limit, or `workers` is 1 or less); the
-/// count is capped at [`MOST_WORKERS`].
+/// Linux, or a run under a limit, or `workers` is 1 or less); the count is
+/// capped at [`MOST_WORKERS`]. On aarch64 the atomic operations are the
+/// ARMv8.0 loops, which run on every core.
 pub fn worker_threads(target: Target, limits: Limits, workers: usize) -> usize {
-    if target == Target::LinuxX86_64 && limits.is_empty() && workers > 1 {
+    let linux = matches!(target, Target::LinuxX86_64 | Target::LinuxAarch64);
+    if linux && limits.is_empty() && workers > 1 {
         workers.min(MOST_WORKERS)
     } else {
         0
