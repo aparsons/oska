@@ -43,7 +43,7 @@
 //! executable needs no relocation: [`Text::link`] patches the addresses
 //! of data ([`Fixup`]) once the file has been laid out.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "inspect"))]
 mod decode;
 mod encode;
 
@@ -193,7 +193,7 @@ struct Emitter {
     callback: bool,
     /// For each function emitted, the bytes each of its instructions
     /// became (`trace`).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "inspect"))]
     ranges: Vec<Vec<std::ops::Range<usize>>>,
 }
 
@@ -260,10 +260,10 @@ impl Emitter {
         }
         let mut labels = vec![0usize; function.labels as usize];
         self.jumps.clear();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "inspect"))]
         self.ranges.push(Vec::new());
         for inst in &function.insts {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "inspect"))]
             let start = self.asm.bytes.len();
             match inst {
                 Inst::Label(label) => {
@@ -273,7 +273,7 @@ impl Emitter {
                 }
                 other => self.inst(other),
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "inspect"))]
             if let Some(ranges) = self.ranges.last_mut() {
                 ranges.push(start..self.asm.bytes.len());
             }
@@ -1093,10 +1093,10 @@ fn condition(cond: Cond) -> u8 {
 /// machine code does that a secret must not decide: its conditional
 /// jumps and its memory operands, by whether `rsp` or `rbp` addresses
 /// them, decoded from the bytes (`decode.rs`).
-#[cfg(test)]
+#[cfg(any(test, feature = "inspect"))]
 #[expect(
     clippy::expect_used,
-    reason = "test code: a failed expect fails the test"
+    reason = "inspection code, only in tests: a failed expect fails the test"
 )]
 pub(crate) fn trace(module: &Module, windows: bool) -> Vec<Vec<crate::target::Selected>> {
     let mut emitter = Emitter {

@@ -1609,6 +1609,7 @@ mod access_tests {
                     name: "fs".to_string(),
                     ty: Type::Unit,
                     binds: true,
+                    by_ref: false,
                     annotation: None,
                 }],
                 ret: Type::Unit,

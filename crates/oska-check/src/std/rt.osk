@@ -2892,6 +2892,26 @@ pub fn bytes_len(bytes: Bytes) -> Int {
 // The optimizer removes no store (`optimize.rs` only drops instructions with
 // no effect), so the overwrite stays.
 
+// `bytes_copy_of` for a key's bytes: one word at a time, each stored before
+// the next is loaded. `copy_bytes` holds four, and the backend can put one in
+// a stack slot, which then holds a piece of the key after `key_drop`
+// (`native_key_wipe.rs` sees it).
+fn key_copy_of(from: Int, count: Int) -> Int {
+    let object = bytes_alloc(count)
+    let to = bytes_data(object)
+    var i = 0
+    while rt_mem_add(i, 8) <= count {
+        rt_mem_store64(rt_mem_add(to, i), rt_mem_load64(rt_mem_add(from, i)))
+        i = rt_mem_add(i, 8)
+    }
+    while i < count {
+        rt_mem_store8(rt_mem_add(to, i), rt_mem_load8(rt_mem_add(from, i)))
+        i = i + 1
+    }
+    rt_mem_store64(rt_mem_add(object, 8), count)
+    object
+}
+
 // `CryptoKey.take`: the key made of the bytes of `secret`, which must have
 // `length` of them (`length` is the `N` of the key's type, which the checker
 // passes as the last argument).
@@ -2902,21 +2922,21 @@ pub fn key_take(secret: Secret<Bytes>, length: Int) -> Result<CryptoKey<32>, Key
     if found != length {
         return Err(KeyLengthError(expected: length, found: found))
     }
-    Ok(rt_mem_as_key(bytes_copy_of(bytes_data(from), found)))
+    Ok(rt_mem_as_key(key_copy_of(bytes_data(from), found)))
 }
 
 // `CryptoKey.expose`: the key's bytes, in a new `Secret<Bytes>`.
 pub fn key_expose(key: CryptoKey<32>) -> Secret<Bytes> {
     let from = rt_mem_key(key)
     let object = alloc(16)
-    rt_mem_store64(rt_mem_add(object, 8), bytes_copy_of(bytes_data(from), bytes_length(from)))
+    rt_mem_store64(rt_mem_add(object, 8), key_copy_of(bytes_data(from), bytes_length(from)))
     rt_mem_as_secret_bytes(object)
 }
 
 // `CryptoKey.duplicate`: a second key of the same bytes.
 pub fn key_duplicate(key: CryptoKey<32>) -> CryptoKey<32> {
     let from = rt_mem_key(key)
-    rt_mem_as_key(bytes_copy_of(bytes_data(from), bytes_length(from)))
+    rt_mem_as_key(key_copy_of(bytes_data(from), bytes_length(from)))
 }
 
 // `CryptoKey.constant_time_eq`: whether the bytes are equal, compared in

@@ -1,3 +1,4 @@
 CHANGELOG.md merge=union
 crates/oskac/tests/fixtures/update/** -text
 *.wasm binary
+crates/oskac/tests/schemas/** -text
