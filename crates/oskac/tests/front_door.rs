@@ -794,6 +794,19 @@ fn release_after(page: &str, marker: &str) -> String {
         .to_string()
 }
 
+/// The bump to a release names it in the guides (`docs/agents/release.md`,
+/// step 1), so the site cannot go on naming the release before it. A
+/// pre-release is not "the latest release", so its bump changes neither.
+#[test]
+fn the_install_guide_names_the_version_being_released() {
+    let version = env!("CARGO_PKG_VERSION");
+    if version.contains('-') {
+        return;
+    }
+    let install = release_after("docs/guide/install.md", "The latest release is ");
+    assert_eq!(install, format!("v{version}"), "docs/guide/install.md");
+}
+
 #[test]
 fn the_guide_index_names_the_release_the_install_guide_names() {
     let marker = "The latest release is ";

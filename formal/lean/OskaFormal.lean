@@ -3,6 +3,7 @@
 import OskaFormal.Basic
 import OskaFormal.Core.Syntax
 import OskaFormal.Core.Typing
+import OskaFormal.Core.Ownership
 import OskaFormal.Core.Semantics
 import OskaFormal.Core.Soundness
 import OskaFormal.Core.ValueSemantics

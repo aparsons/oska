@@ -59,14 +59,16 @@
 //! when absent, never written as `null`.
 //!
 //! ```text
-//! program  = {"core_ir_version": 7, "types": [typedecl...],
+//! program  = {"core_ir_version": 8, "types": [typedecl...],
 //!             "functions": [function...]}
 //! typedecl = {"kind": "Struct", "name": NAME, "fields": [type...]}
 //!          | {"kind": "Enum", "name": NAME, "variants": [variant...]}
+//!            (each also has "marker": "affine" | "linear" when the type is
+//!            use-once: it is moved, never copied, ADR 0082)
 //! variant  = {"name": NAME, "fields": [type...]}
 //! function = {"name": NAME, "receiver"?: NAME, "params": [param...],
 //!             "ret": type, "body": expr}
-//! param    = {"type": type, "binds": BOOL}
+//! param    = {"type": type, "binds": BOOL, "ref"?: true}
 //! type     = "Int" | "Bool" | "()" | "String" | "Path" | "IoError"
 //!          | CAPABILITY | NAME
 //!          | {"kind": "Fn", "cap": BOOL, "params": [type...], "ret": type}
@@ -237,7 +239,7 @@ use crate::program::{
 };
 
 /// The version of the core IR [`export`] writes.
-pub const CORE_IR_VERSION: u64 = 7;
+pub const CORE_IR_VERSION: u64 = 8;
 
 /// The built-in calls of Oska Core, by the checker's qualified name: the
 /// effects on a capability, attenuation, `Path`, the `Result` of an
@@ -550,12 +552,12 @@ impl Core<'_> {
                     .collect::<Result<_, _>>()?,
             ))
         };
-        Ok(Some(match &decl.kind {
-            TypeDeclKind::Struct(fs) => node(
+        let (kind, mut members) = match &decl.kind {
+            TypeDeclKind::Struct(fs) => (
                 "Struct",
                 vec![("name", Json::Str(d.name.clone())), ("fields", fields(fs)?)],
             ),
-            TypeDeclKind::Enum(variants) => node(
+            TypeDeclKind::Enum(variants) => (
                 "Enum",
                 vec![
                     ("name", Json::Str(d.name.clone())),
@@ -575,7 +577,16 @@ impl Core<'_> {
                     ),
                 ],
             ),
-        }))
+        };
+        // A use-once type says so, and only then (ADR 0082).
+        if let Some(marker) = decl.use_once {
+            let marker = match marker {
+                oska_syntax::ast::UseOnce::Affine => "affine",
+                oska_syntax::ast::UseOnce::Linear => "linear",
+            };
+            members.push(("marker", Json::Str(marker.to_string())));
+        }
+        Ok(Some(node(kind, members)))
     }
 
     fn function(&self, f: &Function) -> Result<Json, Refusal> {
@@ -660,10 +671,12 @@ impl Core<'_> {
                     if p.binds {
                         self.bind_slots(1);
                     }
-                    Ok(Json::Obj(vec![
-                        ("type", ty),
-                        ("binds", Json::Bool(p.binds)),
-                    ]))
+                    let mut members = vec![("type", ty), ("binds", Json::Bool(p.binds))];
+                    // A `ref` parameter says so, and only then (ADR 0082).
+                    if p.by_ref {
+                        members.push(("ref", Json::Bool(true)));
+                    }
+                    Ok(Json::Obj(members))
                 })
                 .collect::<Result<_, Refusal>>()?,
         ))

@@ -316,7 +316,7 @@ pub fn build_embedded(
 }
 
 /// [`build_hooked`] for a program whose tasks may run on up to `workers`
-/// worker threads (`oskac run --workers=<n>`, ADR 0046): on Linux x86-64,
+/// worker threads (`oskac run --workers=<n>`, ADR 0046): on Linux,
 /// with no limit, a count above 1 builds the program for threads and lets
 /// its pool start that many; otherwise this is [`build_hooked`]. See
 /// [`worker_threads`].
