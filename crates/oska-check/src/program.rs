@@ -339,6 +339,9 @@ pub struct Param {
     /// Whether the parameter takes a local slot. A parameter named `_`
     /// takes none: its argument is evaluated and dropped.
     pub binds: bool,
+    /// Whether the parameter is `ref`: a read in place, no move (ADR
+    /// 0082). The core IR carries it (version 8).
+    pub by_ref: bool,
     /// The type as written; `None` for a closure's parameter whose type
     /// the checker inferred.
     pub annotation: Option<Span>,
@@ -879,6 +882,10 @@ pub struct TypeDecl {
     /// give them.
     pub generics: Vec<String>,
     pub kind: TypeDeclKind,
+    /// The use-once marker of the type (ADR 0082): the one its
+    /// declaration carries, or the strongest of its fields'. The core IR
+    /// carries it (version 8).
+    pub use_once: Option<oska_syntax::ast::UseOnce>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -5,12 +5,12 @@ import OskaFormal.Core.Typing
 /-!
 # Oska Core: reading core IR
 
-The Lean reference reads a program of Oska Core as core IR version 7, the
+The Lean reference reads a program of Oska Core as core IR version 8, the
 JSON form `crates/oska-check/src/core_ir.rs` exports, into the syntax of
 `Syntax.lean`, and runs its `main` with `run` (`Eval.lean`).
 
-The reader refuses anything that is not core IR version 7, naming what is
-wrong and where: a version other than 7 (versions 1 to 6 included), an
+The reader refuses anything that is not core IR version 8, naming what is
+wrong and where: a version other than 8 (versions 1 to 7 included), an
 unknown `kind`, operator, type or built-in, a field missing, unknown
 or of the wrong JSON type, an `Int` literal outside `-2^63 ..= 2^63 - 1`,
 two functions or two types of one name, a type named `Int`, `Bool` or
@@ -264,9 +264,14 @@ def place (path : String) (j : Json) : Read Place := do
 
 /-- A parameter of a function or closure. -/
 def param (types : List String) (path : String) (j : Json) : Read Param := do
-  let _ ← fields path j ["type", "binds"]
+  let keys ← fields path j ["type", "binds", "ref"]
+  let isRef ← if keys.contains "ref" then do
+      let r ← bool s!"{path}.ref" (← field path j "ref")
+      if !r then throw s!"{path}.ref: only `true` is written"
+      pure true
+    else pure false
   .ok { type := ← ty types s!"{path}.type" (← field path j "type"),
-        binds := ← bool s!"{path}.binds" (← field path j "binds") }
+        binds := ← bool s!"{path}.binds" (← field path j "binds"), isRef }
 
 mutual
   /-- An expression of core IR. -/
@@ -456,11 +461,11 @@ def typeDecl (types : List String) (path : String) (j : Json) : Read TypeDecl :=
     pure ts
   match kind with
   | "Struct" =>
-    let _ ← fields path j ["kind", "name", "fields"]
+    let _ ← fields path j ["kind", "name", "fields", "marker"]
     let name ← str s!"{path}.name" (← field path j "name")
     .ok (.struct_ name (← tys s!"{path}.fields" (← field path j "fields")))
   | "Enum" =>
-    let _ ← fields path j ["kind", "name", "variants"]
+    let _ ← fields path j ["kind", "name", "variants", "marker"]
     let name ← str s!"{path}.name" (← field path j "name")
     let vs ← list s!"{path}.variants" (← arr s!"{path}.variants" (← field path j "variants"))
       fun path v => do
@@ -473,7 +478,7 @@ def typeDecl (types : List String) (path : String) (j : Json) : Read TypeDecl :=
   | k => .error s!"{path}: unknown type declaration kind `{k}`"
 
 /-- The version of core IR this reader reads. -/
-def version : Int := 7
+def version : Int := 8
 
 /-- A program of Oska Core, read from the text of its core IR. -/
 def program (text : String) : Read Program := do
@@ -492,6 +497,15 @@ def program (text : String) : Read Program := do
   if let some builtin := typeNames.find? (builtinTypes.contains ·) then
     throw s!"types: a type is named `{builtin}`, the name of a built-in type"
   let types ← list "types" ts (typeDecl typeNames)
+  let markers ← list "types" ts fun path t => do
+    let keys ← fields path t ["kind", "name", "fields", "variants", "marker"]
+    let name ← str s!"{path}.name" (← field path t "name")
+    if keys.contains "marker" then
+      match ← str s!"{path}.marker" (← field path t "marker") with
+      | "affine" => pure (some (name, Marker.affine))
+      | "linear" => pure (some (name, Marker.linear))
+      | m => throw s!"{path}.marker: `{m}` is neither `affine` nor `linear`"
+    else pure none
   let fs ← arr "functions" (← field "program" j "functions")
   -- The names and arities first, so a call may reach a later function.
   let heads ← list "functions" fs fun path f => do
@@ -517,7 +531,7 @@ def program (text : String) : Read Program := do
       pure { name, receiver, params,
              ret := ← ty typeNames s!"{path}.ret" (← field path f "ret"),
              body := ← expr ctx s!"{path}.body" (← field path f "body") }
-  pure { types, functions }
+  pure { types, functions, markers := markers.filterMap id }
 
 /-- The expression a run of program `P` starts from: a call of its `main`,
 which returns `()`, with the capability each parameter's type names,
@@ -546,15 +560,15 @@ def runsTo (text : String) (outcome : RunResult → Bool) : Bool :=
   | .ok (P, e) => outcome (run P 1000 {} e).1
   | .error _ => false
 
-/-- Core IR version 7 with these `types` and a `main` with this body. -/
+/-- Core IR version 8 with these `types` and a `main` with this body. -/
 def withMain (types body : String) : String :=
-  "{\"core_ir_version\": 7, \"types\": [" ++ types ++ "], \"functions\": [{\"name\": \"main\", " ++
+  "{\"core_ir_version\": 8, \"types\": [" ++ types ++ "], \"functions\": [{\"name\": \"main\", " ++
     "\"params\": [], \"ret\": \"()\", \"body\": " ++ body ++ "}]}"
 
-/-- Core IR version 7 with these `types`, these other functions, and a
+/-- Core IR version 8 with these `types`, these other functions, and a
 `main` with this body. -/
 def withFunctions (types functions body : String) : String :=
-  "{\"core_ir_version\": 7, \"types\": [" ++ types ++ "], \"functions\": [" ++ functions ++
+  "{\"core_ir_version\": 8, \"types\": [" ++ types ++ "], \"functions\": [" ++ functions ++
     ", {\"name\": \"main\", \"params\": [], \"ret\": \"()\", \"body\": " ++ body ++ "}]}"
 
 /-- `enum Shape { Dot, Square(Int) }` and `struct Pair { a: Int, b: Bool }`. -/
@@ -566,6 +580,32 @@ def shapeTypes : String :=
 /-- `struct Counter { n: Int }`. -/
 def counterTypes : String :=
   "{\"kind\": \"Struct\", \"name\": \"Counter\", \"fields\": [\"Int\"]}"
+
+/-- Whether `text` reads as a program whose use-once types are exactly
+`ms`, and whose function `read` has one `ref` parameter when `isRef`. -/
+def readsOwnership (text : String) (ms : List (String × Marker)) (isRef : Bool) : Bool :=
+  match program text with
+  | .ok P =>
+    decide (P.markers = ms) &&
+      (match P.find? "read" with
+       | some f => decide (f.params.map (·.isRef) = [isRef])
+       | none => false)
+  | .error _ => false
+
+/-- `affine struct Token`, `linear struct Ticket`, a `ref` parameter. -/
+def ownershipText (marker : String) (ref : String) : String :=
+  withFunctions
+    ("{\"kind\": \"Struct\", \"name\": \"Token\", \"fields\": [\"Int\"]" ++ marker ++ "}")
+    ("{\"name\": \"read\", \"params\": [{\"type\": \"Token\", \"binds\": true" ++ ref ++
+      "}], \"ret\": \"()\", \"body\": {\"kind\": \"Unit\"}}")
+    "{\"kind\": \"Unit\"}"
+
+#guard readsOwnership (ownershipText ", \"marker\": \"affine\"" ", \"ref\": true")
+  [("Token", .affine)] true
+#guard readsOwnership (ownershipText ", \"marker\": \"linear\"" "") [("Token", .linear)] false
+#guard readsOwnership (ownershipText "" "") [] false
+#guard refuses (ownershipText ", \"marker\": \"once\"" "") "neither `affine` nor `linear`"
+#guard refuses (ownershipText "" ", \"ref\": false") "only `true` is written"
 
 /-- `impl Counter { fn bump(var self) { self.n = self.n + 1 } }`. -/
 def counterBump : String :=
@@ -594,17 +634,17 @@ def counterMain : String :=
     "\"rhs\": {\"kind\": \"Field\", \"base\": {\"kind\": \"Local\", \"slot\": 0}, " ++
     "\"index\": 0}}, \"rhs\": {\"kind\": \"Int\", \"value\": 10}}}}]}"
 
-#guard refuses "{\"core_ir_version\": 8, \"types\": [], \"functions\": []}" "core_ir_version 8"
--- Versions 1 to 6 are refused by their version.
+#guard refuses "{\"core_ir_version\": 9, \"types\": [], \"functions\": []}" "core_ir_version 9"
+-- Versions 1 to 7 are refused by their version.
 #guard refuses "{\"core_ir_version\": 1, \"functions\": []}" "core_ir_version 1"
 #guard refuses "{\"core_ir_version\": 2, \"types\": [], \"functions\": []}" "core_ir_version 2"
 #guard refuses "{\"core_ir_version\": 3, \"types\": [], \"functions\": []}" "core_ir_version 3"
 #guard refuses "{\"core_ir_version\": 4, \"types\": [], \"functions\": []}" "core_ir_version 4"
 #guard refuses "{\"core_ir_version\": 5, \"types\": [], \"functions\": []}" "core_ir_version 5"
 #guard refuses "{\"core_ir_version\": 6, \"types\": [], \"functions\": []}" "core_ir_version 6"
-#guard refuses "{\"core_ir_version\": 7, \"functions\": []}" "missing field `types`"
-#guard refuses "{\"core_ir_version\": 7, \"types\": [], \"functions\": []} junk" "not JSON"
-#guard refuses "{\"core_ir_version\": 7, \"types\": [], \"functions\": [], \"x\": 1}"
+#guard refuses "{\"core_ir_version\": 8, \"functions\": []}" "missing field `types`"
+#guard refuses "{\"core_ir_version\": 8, \"types\": [], \"functions\": []} junk" "not JSON"
+#guard refuses "{\"core_ir_version\": 8, \"types\": [], \"functions\": [], \"x\": 1}"
   "unknown field `x`"
 #guard refuses (withMain "" "{\"kind\": \"Loop\"}") "unknown expression kind `Loop`"
 #guard refuses (withMain "" "{\"kind\": \"Int\", \"value\": 9223372036854775808}") "outside Int"
@@ -739,7 +779,7 @@ def counterMain : String :=
 #guard refuses (withMain "" ("{\"kind\": \"Block\", \"stmts\": [{\"kind\": \"Assign\", " ++
     "\"place\": {\"var\": 0}, \"value\": {\"kind\": \"Unit\"}}]}"))
   "missing field `fields`"
-#guard (match program ("{\"core_ir_version\": 7, \"types\": [" ++ counterTypes ++
+#guard (match program ("{\"core_ir_version\": 8, \"types\": [" ++ counterTypes ++
     "], \"functions\": [{\"name\": \"main\", \"receiver\": \"Counter\", \"params\": [], " ++
     "\"ret\": \"()\", \"body\": {\"kind\": \"Unit\"}}]}") >>= entry with
   | .error e => e == "`main` is a mutating method"

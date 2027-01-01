@@ -183,6 +183,7 @@ fn type_decls(items: &Items) -> std::collections::BTreeMap<String, TypeDecl> {
         let decl = TypeDecl {
             generics: info.generics.clone(),
             kind: TypeDeclKind::Struct(fields(&info.fields)),
+            use_once: items.use_once_of(&Ty::named(name)),
         };
         (name.clone(), decl)
     });
@@ -198,6 +199,7 @@ fn type_decls(items: &Items) -> std::collections::BTreeMap<String, TypeDecl> {
         let decl = TypeDecl {
             generics: info.generics.clone(),
             kind: TypeDeclKind::Enum(variants),
+            use_once: items.use_once_of(&Ty::named(name)),
         };
         (name.clone(), decl)
     });
@@ -574,6 +576,7 @@ impl Lowering<'_> {
                 name: p.name.name.clone(),
                 ty: self.convert(sig.and_then(|s| s.params.get(i)), p.name.span),
                 binds: p.name.name != "_",
+                by_ref: p.by_ref,
                 annotation: Some(p.ty.span),
             })
             .collect();
@@ -863,6 +866,7 @@ impl Lowering<'_> {
                             name: p.name.name.clone(),
                             ty: self.type_at(p.name.span),
                             binds: p.name.name != "_",
+                            by_ref: false,
                             annotation: p.ty.as_ref().map(|ty| ty.span),
                         })
                         .collect(),
