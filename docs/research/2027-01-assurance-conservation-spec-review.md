@@ -3,14 +3,14 @@
 - **Date:** 2027-01-01 (date of access for every link)
 - **Snapshot:** Oska `main` at `e7774c1b`.
 - **Input:** "Spec: Fast, high-assurance development through Assurance Conservation", a proposal Adam uploaded. It is not in the repository. Section numbers below (§) are its own.
-- **Method:** the spec read in full against the code, the decision records and earlier notes; timings taken on a scratch copy (4 cores, x86_64 Linux); the logs of one green CI run on `main` ([53070124257](https://github.com/aparsons/oska/actions/runs/53070124257)). Conclusions that no source states are marked *Inference*.
+- **Method:** the spec read in full against the code, the decision records and earlier notes; timings taken on a scratch copy (4 cores, x86_64 Linux); the logs of one green CI run on `main` ([53070124257](https://github.com/aparsons/oska/actions/runs/53070124257), at `26fde776`, shortly before the snapshot). Conclusions that no source states are marked *Inference*.
 
 ## Short answer
 
-The spec is honest and careful, and its safety rules are right. Its order is wrong. It spends most of its text on a system for carrying proof from one revision to the next, and one paragraph on the repeated work that fills the test suite today.
+The spec is honest and careful, and its safety rules are right. Its order is wrong. It spends most of its text on a system for carrying proof from one revision to the next, and one short phase on the repeated work that fills the test suite today.
 
-- **Most important:** Phase 1, remove repeated computation. One cause was found while writing this note: every native build parses and checks the runtime library `std.rt` again. Checking it once per process made six sampled test files 9 to 19 times faster, with every test still run. The gain over all of `oska-run` is smaller, about a quarter (estimate below).
-- **Second:** a way to measure whether the tests catch bugs (§8 Phase 0, the defect set), and a fuzzer that compares the interpreter with the native backend. The spec never mentions a compiler fuzzer.
+- **Most important:** Phase 1, remove repeated computation. One cause was found while writing this note: every native build parses and checks the runtime, `std.rt`, again. Checking it once per process made six sampled test files 9 to 19 times faster, with every test still run. The gain over all of `oska-run` is smaller, about a quarter (estimate below).
+- **Second:** a way to measure whether the tests catch bugs (§8 Phase 0, the defect set), and a fuzzer that compares the interpreter with the native backend. The spec mentions fuzzing only as a possible extra (§9).
 - **Least important:** `oska-assure` with its four commands, the evidence graph and the change manifest (§6.2, §6.4, Phase 4). Defer them until something cheaper has failed.
 
 ## What the measurements say
@@ -19,7 +19,7 @@ The spec is honest and careful, and its safety rules are right. Its order is wro
 
 `oska_native::compile` calls `oska_check::check_toolchain_rt()` on every build ([`crates/oska-native/src/lib.rs`](../../crates/oska-native/src/lib.rs)). That parses and checks `std.rt`, 13,484 lines, and the `std` modules it imports. The input is a constant of the toolchain, so the answer never changes within one `oskac`.
 
-The shared test helper builds each program for the host and then for the four other targets ([`crates/oska-run/tests/common/native.rs`](../../crates/oska-run/tests/common/native.rs)). So one test program checks the runtime library five times.
+The shared test helper builds each program for the host and then for the four other targets ([`crates/oska-run/tests/common/native.rs`](../../crates/oska-run/tests/common/native.rs)). So one test program checks the runtime five times.
 
 Time inside the helper, over 220 native comparisons in 11 test files:
 
@@ -54,7 +54,7 @@ A scratch change of three lines keeps the checked runtime in a `OnceLock`. Wall 
 | ACME and signing (8) | 607 s | about 5% |
 | `std.store` (72) | 2,643 s | about 10% (from six files run both ways: 198 s to 179 s) |
 
-*Inference:* together that is roughly 23% of these files' time.
+*Inference:* together that is roughly 24% of these files' time.
 
 ### The store tests need a second fix
 
@@ -74,11 +74,11 @@ The extra build time was not compared. Every CI shard compiles the workspace, so
 
 ### What CI costs now
 
-The run above used 632 runner minutes over its 35 successful jobs and took 45 minutes. Test binaries alone ran for 9,184 s on x86_64, 8,879 s on arm64 and 13,469 s on musl, about 8.8 hours in total. The spec's figure of 96 minutes (§2) is one group of shards on one processor, so it understates the cost by about five times.
+The run above used 632 runner minutes over its 35 successful jobs and took 45 minutes. Test binaries alone ran for 9,184 s on x86_64, 8,879 s on arm64 and 13,469 s on musl, about 8.8 hours in total. The spec's figure of 96 minutes (§2) is one group of shards, averaged over two processors, so the whole costs over five times as much.
 
 ### How much could evidence be inherited by unchanged inputs?
 
-Of the 607 non-merge commits since 2026-12-01, 211 (35%) changed the source of `oska-syntax` or `oska-check`. Every other crate that runs Oska programs depends on those two. 197 touched no crate file, 126 only tests, and 73 only the source of other crates.
+Of the 669 non-merge commits since 2026-12-01, 229 (34%) changed the source of `oska-syntax` or `oska-check`. Every other crate that runs Oska programs depends on those two. 206 touched no crate file, 148 only files outside crate sources, mostly tests, and 86 only the source of other crates.
 
 *Inference:* the sound rule that is easy (§6.5, rule 1: nothing it depends on changed) fails for the third of commits that matter most, unless dependencies are tracked inside a crate. The [CI review](2026-12-ci-review.md) reached the same view of a crate-level test selector.
 
@@ -88,19 +88,19 @@ Ranked by how much they would hurt.
 
 1. **The central rule assumes the hard part.** §6.3 says `P(S0) AND Preserves(P, S0, S1, Δ) => P(S1)`. All the difficulty is in `Preserves`, and the spec names no property for which Oska could decide it cheaply. §11 admits such proofs can be as hard as full verification. Phase 4 then asks for "at least one supported property class" and does not pick it.
 2. **The likely gain is in the wrong phase.** Phase 1 is a generic list ("measure duplicate parsing"). The measurement above took under an hour and points at one call. The spec's cure, a cache with identity-bound keys (ticket 2), is heavier than needed here: a constant computed once per process has no key to get wrong.
-3. **It misses that the tests mostly compile and check.** In the sampled helper, 89% of the time compiles and under 1% runs the native executable. Inheriting the result of a native run would save almost nothing.
-4. **The first proof pilot is a poor target.** Phase 2 picks capability attenuation in Rust.
+3. **It does not say how little running the tests costs.** The spec lists cross-target compilation as repeated work, without its share. In the sampled helper, 89% of the time compiles and under 1% runs the native executable. Inheriting the result of a native run would save almost nothing.
+4. **The first proof pilot is a hard target.** Phase 2 picks capability attenuation in the implementation. Its fallback, arithmetic or instruction operands, is the better first choice.
    - Lean already proves `attenuation_never_widens` for the model ([`Authority.lean`](../../formal/lean/OskaFormal/Core/Authority.lean)).
-   - The implementation is not one Rust function. It is spread over method signatures in `prelude.osk`, a table in [`attenuation.rs`](../../crates/oska-check/src/body/attenuation.rs), system calls in `oska-sys`, and `std.rt`, which is written in Oska. Neither Kani nor Verus reads Oska.
+   - The implementation is not one Rust function. It is spread over method signatures in `prelude.osk`, a table in [`attenuation.rs`](../../crates/oska-check/src/body/attenuation.rs), the interpreter's [`intrinsics.rs`](../../crates/oska-run/src/intrinsics.rs) and [`net.rs`](../../crates/oska-run/src/net.rs), system calls in `oska-sys`, and, for native programs, `std.rt`. The prelude and `std.rt` are written in Oska, which neither Kani nor Verus reads. A Rust proof could cover the interpreter's part only.
    - Kani lists data races as unsupported and many type features as partial ([feature support](https://raw.githubusercontent.com/model-checking/kani/main/docs/src/rust-feature-support.md)). It needs bounds on loops, and its tutorial warns that a proof up to size 10 says nothing about size 11 ([loop unwinding](https://raw.githubusercontent.com/model-checking/kani/main/docs/src/tutorial-loop-unwinding.md)).
    - Kani builds with its own beta toolchain ([pin](https://raw.githubusercontent.com/model-checking/kani/main/rust-toolchain.toml)) and Verus with 1.100.1 ([pin](https://raw.githubusercontent.com/verus-lang/verus/main/rust-toolchain.toml)). Oska pins 1.100.0. Verus says features "may be broken and/or missing" ([README](https://raw.githubusercontent.com/verus-lang/verus/main/README.md)).
 5. **It overlooks what Oska already does.**
-   - A checker of the compiler's own output runs in every build: [`constant_time.rs`](../../crates/oska-native/src/constant_time.rs) refuses code whose branches or addresses depend on a secret. That is the spec's "certifying" pattern (§5.3), already in place.
+   - A checker of the compiler's own output runs in every build: [`constant_time.rs`](../../crates/oska-native/src/constant_time.rs) refuses code whose branches or addresses depend on a secret, within limits it states (a secret stored to memory and loaded back is not followed unless marked again). That is the spec's "certifying" pattern (§5.3), already in place.
    - The `cross-build` job hashes each corpus executable and compares the hashes between hosts ([`manifest.sh`](../../scripts/cross-build/manifest.sh)).
    - The [weakening guard](../adr/0078-authority-policy-is-signed-by-a-human-key-and-a-guard-reports-weakening.md) and its signed policy solve "an agent must not approve its own widening" for Oska programs. §6.4 invents a second mechanism.
    - Contracts have a [status vocabulary](../adr/0045-every-contract-has-a-status-and-only-runtime-checked-is-produced.md) (`proved`, `counterexample`, `runtime-checked`). §6.6 adds five more words for a similar idea.
-6. **No fuzzing.** §7 lists differential tests as leftover evidence. Nothing generates new programs, though the interpreter is a ready oracle. [The Rattle note](2026-12-rattle-comparison.md) found a fuzzer for the store only, and called fuzzing the checker and backend more important than any new feature.
-7. **Upkeep is named as a risk and not budgeted.** Every claim, manifest and graph edge must be kept true by someone. A survey of verified software reports the seL4 reviewers' finding that verification "creates a powerful disincentive to changing the kernel" ([QED at Large, §7.2](https://arxiv.org/pdf/2003.06458)). Oska had 607 non-merge commits in a month. The spec sets no limit at which a pilot is dropped.
+6. **Fuzzing is an afterthought.** §9 allows extra fuzzing sweeps, and no phase or ticket builds one. §7 lists differential tests as leftover evidence. Nothing generates new programs, though the interpreter is a ready oracle. [The Rattle note](2026-12-rattle-comparison.md) found a fuzzer for the store only, and called fuzzing the checker and backend more important than any new feature.
+7. **Upkeep is named as a risk and not budgeted.** Every claim, manifest and graph edge must be kept true by someone. A survey of verified software reports the seL4 reviewers' finding that verification "creates a powerful disincentive to changing the kernel" ([QED at Large, §7.2](https://arxiv.org/pdf/2003.06458)). Oska had 669 non-merge commits in a month. The spec says to reject unproductive pilots, but gives no number for "unproductive".
 8. **The targets have no basis.** Under 5 minutes for a typical pull request (§9) compares with 45 minutes for the run above. The table does not say what must be true to reach it.
 9. **The gate is undefined where it matters.** A claim registry can only block on claims someone wrote down. The spec does not say who decides that the list is complete, so a green report may hide a missing claim.
 10. **Words clash.** In the [glossary](../../GLOSSARY.md) a capability is an unforgeable value that grants an effect. A "change capability" is a file that describes a diff. "Change scope" would do.
@@ -121,7 +121,7 @@ Smaller points: the test rule it wants to change ("test through the highest seam
 
 1. **Split it.** Make Phases 0 and 1 a small spec that can start now. Keep the rest as a research note until Phase 1 is done.
 2. **Pick one preservation rule that is decidable: same bytes.** The backend's output depends only on the program and the target. If a pull request leaves every corpus executable identical, its effect on generated code for that corpus is nil, and a tool can show it. If three change, a reviewer sees which three. This extends `manifest.sh`, needs no claim registry, and helps review even if no test is ever skipped. It says nothing about programs outside the corpus or about the checker.
-3. **Replace the proof pilot with a register allocation checker.** [`regalloc.rs`](../../crates/oska-native/src/regalloc.rs) is 268 lines. A separate pass can recompute which values are live and refuse a build where two live values share a place. It uses no new tool, runs on every program users build, and fits beside `constant_time.rs`. It proves that allocation is sound, not that the program is right.
+3. **Put the register allocation checker first.** The spec names it as one option for Phase 3 (§5.3); it should come before any proof pilot. [`regalloc.rs`](../../crates/oska-native/src/regalloc.rs) is 268 lines. A separate pass can recompute which values are live and refuse a build where two live values share a place. It uses no new tool, runs on every program users build, and fits beside `constant_time.rs`. It proves that allocation is sound, not that the program is right.
 4. **Add a program fuzzer** that compares the interpreter, the native backend and, inside Oska Core, the Lean reference. Seeded and time-boxed at night; each failure becomes a fixed test.
 5. **Make the defect set the first gate.** Inject bugs into the checker and backend and record which tests notice. Without it, no later claim that a cheaper check is as good can be tested. [cargo-mutants](https://raw.githubusercontent.com/sourcefrog/cargo-mutants/main/README.md) does this for Rust; try it as an outside tool on one crate.
 6. **Reuse the words and controls Oska has:** contract status, weakening guard, signed policy, merge gate.
@@ -166,7 +166,7 @@ Steps 1 and 2 need no new policy, tool or file format. Step 3 and any workflow c
 
 ## Sources
 
-- Oska at `e7774c1b`: the files and records linked above, and the logs of CI run 53070124257.
+- Oska at `e7774c1b`: the files and records linked above. The logs of CI run 53070124257, at `26fde776`.
 - Kani: [feature support](https://raw.githubusercontent.com/model-checking/kani/main/docs/src/rust-feature-support.md), [loop unwinding](https://raw.githubusercontent.com/model-checking/kani/main/docs/src/tutorial-loop-unwinding.md), [toolchain pin](https://raw.githubusercontent.com/model-checking/kani/main/rust-toolchain.toml).
 - Verus: [README](https://raw.githubusercontent.com/verus-lang/verus/main/README.md), [toolchain pin](https://raw.githubusercontent.com/verus-lang/verus/main/rust-toolchain.toml).
 - Ringer et al., [QED at Large](https://arxiv.org/pdf/2003.06458), section 7.2.
