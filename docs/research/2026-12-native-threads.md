@@ -134,3 +134,8 @@ The `native_parallel` suite is `parallel_tests.rs` in `oska-native` (a test buil
 ### Step 5f (2026-12-30)
 
 `oskac run --workers=<n>` builds for threads on Linux aarch64 too. The atomics there are the ARMv8.0 loops (`emit` passes `lse` false), correct on every core; the threaded test builds, the pool and the stress job already run on `ubuntu-24.04-arm`. The startup choice of the ARMv8.1 single instructions is a speed change only and is not built.
+
+### Step 5g: a waiting worker gives its place away (2026-12-31)
+
+ADR 0046 says waiting parks. A worker that waits for a task now counts itself in pool word 14 (`pool_lend_worker`, called by `task_sleep` on a worker thread) and the pool may start that many more workers than it was asked for, up to 255 more (`pool_room`). If items are queued and no worker is asleep, the waiter starts one at once; a worker that wakes takes its place back (`pool_take_back_worker`). So a worker that waits no longer takes a place from the queue, and a long chain of joins on a few workers keeps the others running. The cost is threads: a worker that waits keeps its stack, and the extra workers stay until the process ends. A join that finds its task unclaimed still runs it itself and waits for nothing. No test counts the extra threads, because whether a join waits depends on timing; the chain of 200 and the stress programs run through the new path.
+
