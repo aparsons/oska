@@ -79,8 +79,7 @@ fn main(
     // The bytes that are signed.
     let release = read.restrict_to(".").restrict_to(Path.from(dir))
     let sums = release.read_bytes(Path.new("SHA256SUMS"))?.assume_trusted()
-    let rnd = array_of(random.secure_bytes(32).expose())?
-    let signature = match mldsa.sign_65(pair.private_key, sums, "oska-release".to_bytes(), rnd) {
+    let signature = match mldsa.sign_65(pair.private_key, sums, "oska-release".to_bytes(), random) {
         Ok(made) => made
         Err(_) => { return Err(fail("signing failed")) }
     }

@@ -244,7 +244,7 @@ fn sign_{n}(sk: String, message: String, context: String, rnd: String, signature
         Err(_) => "bad sk length"
         Ok(key) => match arr32(rnd) {{
             Err(_) => "bad rnd"
-            Ok(r) => match mldsa.sign_{n}(key, hex(message), hex(context), r) {{
+            Ok(r) => match mldsa.sign_{n}_with_randomness(key, hex(message), hex(context), r) {{
                 Err(_) => "sign failed"
                 Ok(sig) => if digest(sig.to_bytes()) == signature_hash {{ "ok" }} else {{ "signature differs" }}
             }}

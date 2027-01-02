@@ -129,6 +129,182 @@ fn trust_config(args: Args) -> Result<x509.TrustConfig, String> {
 }
 // END pinned
 
+// BEGIN shared
+// This block is the same, byte for byte, in scripts/release/verify.osk and
+// crates/oskac/update/checker.osk: Oska has no include, and a single file
+// cannot import a module (E0203). Change it in both;
+// crates/oskac/tests/release_shared_source.rs fails when the two differ.
+// The pinned keys and each program's refusal codes and messages are outside
+// it.
+
+fn is_digit(byte: U8) -> Bool {
+    byte >= 48 && byte <= 57
+}
+
+fn is_hex(byte: U8) -> Bool {
+    is_digit(byte) || (byte >= 97 && byte <= 102)
+}
+
+// The lines of SHA256SUMS or of SHA256SUMS.mldsa.sig: split at each LF, and
+// a final LF ends the last line instead of starting an empty one. A CR is
+// part of a line, so a line that ends in one is refused.
+fn sums_lines(text: Untrusted<String>) -> List<Untrusted<String>> {
+    var lines: List<Untrusted<String>> = List.new()
+    for piece in text.split("\n") {
+        lines.push(piece)
+    }
+    if lines.len() > 0 && lines.at(lines.len() - 1) == "" {
+        var kept: List<Untrusted<String>> = List.new()
+        for i in 0..lines.len() - 1 {
+            kept.push(lines.at(i))
+        }
+        return kept
+    }
+    lines
+}
+
+// The first release that must carry SHA256SUMS.mldsa.sig (ADR 0061, ticket
+// #1372). Releases before it are dual-signed from v0.8.0 on and may lack the
+// file; a release from this one on that lacks it, or whose file does not
+// verify, is refused. Releases that have the file always verify it.
+fn mldsa_required_major() -> Int {
+    0
+}
+fn mldsa_required_minor() -> Int {
+    8
+}
+fn mldsa_required_patch() -> Int {
+    2
+}
+
+// The three numbers of `tag`, `vMAJOR.MINOR.PATCH` with anything after the
+// patch number ignored (`-rc.1`), or `None` for a tag of another shape.
+fn tag_numbers(tag: Untrusted<String>) -> Option<List<Int>> {
+    if !tag.starts_with("v") { return None }
+    var numbers: List<Int> = List.new()
+    for part in tag.slice(1, tag.len()).split(".") {
+        if numbers.len() < 3 {
+            // `2-rc` is the patch number 2 of a pre-release.
+            let first = part.split("-").at(0)
+            match first.parse_int() {
+                Some(number) => numbers.push(number)
+                None => { return None }
+            }
+        }
+    }
+    if numbers.len() == 3 { Some(numbers) } else { None }
+}
+
+// Whether a release of this tag must carry SHA256SUMS.mldsa.sig. A tag of
+// another shape (a branch name in a test, say) must.
+fn mldsa_required(tag: Untrusted<String>) -> Bool {
+    match tag_numbers(tag) {
+        None => true
+        Some(numbers) => {
+            let wanted = [mldsa_required_major(), mldsa_required_minor(), mldsa_required_patch()]
+            for i in 0..3 {
+                if numbers.at(i) > wanted.at(i) { return true }
+                if numbers.at(i) < wanted.at(i) { return false }
+            }
+            true
+        }
+    }
+}
+
+// The value of a lower-case hex digit.
+fn hex_value(byte: U8) -> Int {
+    if byte <= 57 { byte.to_int() - 48 } else { byte.to_int() - 87 }
+}
+
+// The bytes that the hex digits of `text` from `start` on spell, or `None`
+// for an odd count or a byte that is not a lower-case hex digit. It builds
+// trusted bytes from checked digits, so it needs no audit site.
+fn decode_hex(text: Untrusted<String>, start: Int) -> Option<Bytes> {
+    let digits = text.to_bytes()
+    if (digits.len() - start) % 2 != 0 { return None }
+    var out = Bytes.new()
+    var i = start
+    while i < digits.len() {
+        if !is_hex(digits.at(i)) || !is_hex(digits.at(i + 1)) { return None }
+        out.push((hex_value(digits.at(i)) * 16 + hex_value(digits.at(i + 1))).to_u8())
+        i = i + 2
+    }
+    Some(out)
+}
+
+// `bytes` as trusted bytes, copied one by one.
+fn copied(bytes: Untrusted<Bytes>) -> Bytes {
+    var out = Bytes.new()
+    for i in 0..bytes.len() {
+        out.push(bytes.at(i))
+    }
+    out
+}
+
+// The key in `line`, `oska-mldsa65 <hex> oska-release`, or what is wrong
+// with it, to follow the words "the pinned key".
+fn parse_mldsa_key(line: String) -> Result<mldsa.PublicKey65, String> {
+    let parts = line.split(" ")
+    if parts.len() != 3 || parts.at(0) != "oska-mldsa65" || parts.at(2) != "oska-release" {
+        return Err("is unusable")
+    }
+    let bytes = match Bytes.from_hex(parts.at(1)) {
+        Some(found) => found
+        None => { return Err("is not hexadecimal") }
+    }
+    match mldsa.PublicKey65.from_bytes(bytes) {
+        Ok(key) => Ok(key)
+        Err(_) => Err("has the wrong length")
+    }
+}
+
+// Why the text of SHA256SUMS.mldsa.sig was refused.
+enum MldsaFault {
+    NotText,
+    NotFormat,
+    NotHex,
+    WrongLength,
+    Invalid,
+}
+
+// Verifies `file`, the text of SHA256SUMS.mldsa.sig, over `message`. The
+// file is four lines (`scripts/release/mldsa-sign.osk` writes it): the
+// format name, the namespace, the SHA-256 of the signing key, and the
+// signature as hex. The signature is pure ML-DSA-65 with the namespace as
+// context. Returns the key's fingerprint.
+fn verify_mldsa(
+    key: mldsa.PublicKey65,
+    message: Untrusted<Bytes>,
+    file: Untrusted<Bytes>,
+) -> Result<String, MldsaFault> {
+    let text = match file.to_text() {
+        Some(found) => found
+        None => { return Err(MldsaFault.NotText) }
+    }
+    let lines = sums_lines(text)
+    let fingerprint = sha2.sha256(key.to_bytes()).to_hex()
+    if lines.len() != 4 ||
+        lines.at(0) != "oska-mldsa-sig-v1" ||
+        lines.at(1) != "namespace: oska-release" ||
+        lines.at(2) != "key: {fingerprint}" ||
+        !lines.at(3).starts_with("signature: ") {
+        return Err(MldsaFault.NotFormat)
+    }
+    let raw = match decode_hex(lines.at(3), 11) {
+        Some(found) => found
+        None => { return Err(MldsaFault.NotHex) }
+    }
+    let signature = match mldsa.Signature65.from_bytes(raw) {
+        Ok(found) => found
+        Err(_) => { return Err(MldsaFault.WrongLength) }
+    }
+    if !mldsa.verify_65(key, copied(message), "oska-release".to_bytes(), signature) {
+        return Err(MldsaFault.Invalid)
+    }
+    Ok(fingerprint)
+}
+// END shared
+
 // ---- Refusals and printing ------------------------------------------------------
 
 // Why a check failed: a stable code, and what was wrong.
@@ -171,14 +347,6 @@ fn refusal_json(refusal: Refusal) -> Untrusted<String> {
 
 // ---- Bytes and text -----------------------------------------------------------
 
-fn is_digit(byte: U8) -> Bool {
-    byte >= 48 && byte <= 57
-}
-
-fn is_hex(byte: U8) -> Bool {
-    is_digit(byte) || (byte >= 97 && byte <= 102)
-}
-
 // A file name SHA256SUMS may list: letters, digits, `.`, `_` and `-`.
 fn is_name_byte(byte: U8) -> Bool {
     is_digit(byte) ||
@@ -201,24 +369,6 @@ fn is_version(text: Untrusted<String>) -> Bool {
         if !plain { return false }
     }
     !text.contains("..")
-}
-
-// The lines of SHA256SUMS: split at each LF, and a final LF ends the last
-// line instead of starting an empty one. A CR is part of a line, so a line
-// that ends in one is refused.
-fn sums_lines(text: Untrusted<String>) -> List<Untrusted<String>> {
-    var lines: List<Untrusted<String>> = List.new()
-    for piece in text.split("\n") {
-        lines.push(piece)
-    }
-    if lines.len() > 0 && lines.at(lines.len() - 1) == "" {
-        var kept: List<Untrusted<String>> = List.new()
-        for i in 0..lines.len() - 1 {
-            kept.push(lines.at(i))
-        }
-        return kept
-    }
-    lines
 }
 
 // One checksum line: 64 lower-case hex digits, two spaces and a name.
@@ -590,19 +740,6 @@ fn check_signature(
 
 // ---- The ML-DSA-65 signature ---------------------------------------------------------
 
-// The first release that must carry SHA256SUMS.mldsa.sig, as in
-// scripts/release/verify.osk (ADR 0061, ticket #1372). Earlier releases need
-// only the Ed25519 signature; a release that has the file always verifies it.
-fn mldsa_required_major() -> Int {
-    0
-}
-fn mldsa_required_minor() -> Int {
-    8
-}
-fn mldsa_required_patch() -> Int {
-    2
-}
-
 // Whether a release of this tag may carry SHA256SUMS.mldsa.sig, so that the
 // checker asks for it: from v0.8.0, the first dual-signed release. An earlier
 // release is not asked, so a v0.7.0 check makes the requests it always did.
@@ -613,139 +750,34 @@ fn mldsa_expected(tag: Untrusted<String>) -> Bool {
     }
 }
 
-// The three numbers of `tag`, `vMAJOR.MINOR.PATCH` with anything after the
-// patch number ignored, or `None` for a tag of another shape.
-fn tag_numbers(tag: Untrusted<String>) -> Option<List<Int>> {
-    if !tag.starts_with("v") { return None }
-    var numbers: List<Int> = List.new()
-    for part in tag.slice(1, tag.len()).split(".") {
-        if numbers.len() < 3 {
-            let first = part.split("-").at(0)
-            match first.parse_int() {
-                Some(number) => numbers.push(number)
-                None => { return None }
-            }
-        }
-    }
-    if numbers.len() == 3 { Some(numbers) } else { None }
-}
-
-// Whether a release of this tag must carry SHA256SUMS.mldsa.sig. A tag of
-// another shape must.
-fn mldsa_required(tag: Untrusted<String>) -> Bool {
-    match tag_numbers(tag) {
-        None => true
-        Some(numbers) => {
-            let wanted = [mldsa_required_major(), mldsa_required_minor(), mldsa_required_patch()]
-            for i in 0..3 {
-                if numbers.at(i) > wanted.at(i) { return true }
-                if numbers.at(i) < wanted.at(i) { return false }
-            }
-            true
-        }
-    }
-}
-
-fn hex_value(byte: U8) -> Int {
-    if byte <= 57 { byte.to_int() - 48 } else { byte.to_int() - 87 }
-}
-
-// The bytes that the lower-case hex digits of `text` from `start` on spell,
-// or `None`. Trusted bytes built from checked digits: no audit site.
-fn decode_hex(text: Untrusted<String>, start: Int) -> Option<Bytes> {
-    let digits = text.to_bytes()
-    if (digits.len() - start) % 2 != 0 { return None }
-    var out = Bytes.new()
-    var i = start
-    while i < digits.len() {
-        if !is_hex(digits.at(i)) || !is_hex(digits.at(i + 1)) { return None }
-        out.push((hex_value(digits.at(i)) * 16 + hex_value(digits.at(i + 1))).to_u8())
-        i = i + 2
-    }
-    Some(out)
-}
-
-fn copied(bytes: Untrusted<Bytes>) -> Bytes {
-    var out = Bytes.new()
-    for i in 0..bytes.len() {
-        out.push(bytes.at(i))
-    }
-    out
-}
-
 fn pinned_mldsa(args: Args) -> Result<mldsa.PublicKey65, Refusal> {
-    let line = mldsa_key(args)
-    let parts = line.split(" ")
-    if parts.len() != 3 || parts.at(0) != "oska-mldsa65" || parts.at(2) != "oska-release" {
-        return Err(refuse("internal", "the pinned ML-DSA-65 release key is unusable"))
-    }
-    let bytes = match Bytes.from_hex(parts.at(1)) {
-        Some(found) => found
-        None => {
-            return Err(refuse("internal", "the pinned ML-DSA-65 release key is not hexadecimal"))
-        }
-    }
-    match mldsa.PublicKey65.from_bytes(bytes) {
+    match parse_mldsa_key(mldsa_key(args)) {
         Ok(key) => Ok(key)
-        Err(_) => Err(refuse("internal", "the pinned ML-DSA-65 release key has the wrong length"))
+        Err(why) => Err(refuse("internal", "the pinned ML-DSA-65 release key {why}"))
     }
 }
 
-// Verifies `file`, the text of SHA256SUMS.mldsa.sig, over `message`: four
-// lines (the format name, the namespace, the SHA-256 of the pinned key, the
-// signature as hex), a pure ML-DSA-65 signature with the namespace as its
-// context.
+// Verifies `file`, the text of SHA256SUMS.mldsa.sig, over `message`
+// (`verify_mldsa`) by the pinned key.
 fn check_mldsa(
     args: Args,
     message: Untrusted<Bytes>,
     file: Untrusted<Bytes>,
 ) -> Result<(), Refusal> {
     let key = pinned_mldsa(args)?
-    let text = match file.to_text() {
-        Some(found) => found
-        None => {
-            return Err(refuse("bad_checksums", "the ML-DSA signature of SHA256SUMS is not text"))
+    match verify_mldsa(key, message, file) {
+        Ok(_) => Ok(())
+        Err(fault) => {
+            let why = match fault {
+                MldsaFault.NotText => "the ML-DSA signature of SHA256SUMS is not text"
+                MldsaFault.NotFormat => "the ML-DSA signature of SHA256SUMS is not an oska-mldsa-sig-v1 signature in the namespace oska-release by the Oska release key"
+                MldsaFault.NotHex => "the ML-DSA signature of SHA256SUMS is not hexadecimal"
+                MldsaFault.WrongLength => "the ML-DSA signature of SHA256SUMS has the wrong length"
+                MldsaFault.Invalid => "SHA256SUMS is not signed with ML-DSA-65 by the Oska release key in the namespace oska-release"
+            }
+            Err(refuse("bad_checksums", why))
         }
     }
-    let lines = sums_lines(text)
-    let fingerprint = sha2.sha256(key.to_bytes()).to_hex()
-    if lines.len() != 4 ||
-        lines.at(0) != "oska-mldsa-sig-v1" ||
-        lines.at(1) != "namespace: oska-release" ||
-        lines.at(2) != "key: {fingerprint}" ||
-        !lines.at(3).starts_with("signature: ") {
-        return Err(
-            refuse(
-                "bad_checksums",
-                "the ML-DSA signature of SHA256SUMS is not an oska-mldsa-sig-v1 signature in the namespace oska-release by the Oska release key",
-            ),
-        )
-    }
-    let raw = match decode_hex(lines.at(3), 11) {
-        Some(found) => found
-        None => {
-            return Err(
-                refuse("bad_checksums", "the ML-DSA signature of SHA256SUMS is not hexadecimal"),
-            )
-        }
-    }
-    let signature = match mldsa.Signature65.from_bytes(raw) {
-        Ok(found) => found
-        Err(_) => {
-            return Err(
-                refuse("bad_checksums", "the ML-DSA signature of SHA256SUMS has the wrong length"),
-            )
-        }
-    }
-    if !mldsa.verify_65(key, copied(message), "oska-release".to_bytes(), signature) {
-        return Err(
-            refuse(
-                "bad_checksums",
-                "SHA256SUMS is not signed with ML-DSA-65 by the Oska release key in the namespace oska-release",
-            ),
-        )
-    }
-    Ok(())
 }
 
 // ---- The check ----------------------------------------------------------------------

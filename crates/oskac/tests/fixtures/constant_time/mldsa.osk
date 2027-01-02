@@ -13,49 +13,68 @@ fn seed() -> Array<U8, 32> {
     }
 }
 
-fn run_44() -> Int {
+fn accepted<T>(signed: Result<T, mldsa.MlDsaError>) -> Int {
+    match signed {
+        Ok(_) => 0
+        Err(_) => 4
+    }
+}
+
+fn run_44(random: Random) -> Int {
     match mldsa.keygen_44(seed()) {
         Err(_) => 1
-        Ok(pair) => match mldsa.sign_44(pair.private_key, Bytes.new(), Bytes.new(), seed()) {
-            Err(_) => 2
-            Ok(sig) => if mldsa.verify_44(pair.public_key, Bytes.new(), Bytes.new(), sig) {
-                0
-            } else {
-                3
+        Ok(pair) => {
+            let fixed = mldsa.sign_44_deterministic(pair.private_key, Bytes.new(), Bytes.new())
+            let given = mldsa.sign_44_with_randomness(pair.private_key, Bytes.new(), Bytes.new(), seed())
+            match mldsa.sign_44(pair.private_key, Bytes.new(), Bytes.new(), random) {
+                Err(_) => 2
+                Ok(sig) => if mldsa.verify_44(pair.public_key, Bytes.new(), Bytes.new(), sig) {
+                    accepted(fixed) + accepted(given)
+                } else {
+                    3
+                }
             }
         }
     }
 }
 
-fn run_65() -> Int {
+fn run_65(random: Random) -> Int {
     match mldsa.keygen_65(seed()) {
         Err(_) => 1
-        Ok(pair) => match mldsa.sign_65(pair.private_key, Bytes.new(), Bytes.new(), seed()) {
-            Err(_) => 2
-            Ok(sig) => if mldsa.verify_65(pair.public_key, Bytes.new(), Bytes.new(), sig) {
-                0
-            } else {
-                3
+        Ok(pair) => {
+            let fixed = mldsa.sign_65_deterministic(pair.private_key, Bytes.new(), Bytes.new())
+            let given = mldsa.sign_65_with_randomness(pair.private_key, Bytes.new(), Bytes.new(), seed())
+            match mldsa.sign_65(pair.private_key, Bytes.new(), Bytes.new(), random) {
+                Err(_) => 2
+                Ok(sig) => if mldsa.verify_65(pair.public_key, Bytes.new(), Bytes.new(), sig) {
+                    accepted(fixed) + accepted(given)
+                } else {
+                    3
+                }
             }
         }
     }
 }
 
-fn run_87() -> Int {
+fn run_87(random: Random) -> Int {
     match mldsa.keygen_87(seed()) {
         Err(_) => 1
-        Ok(pair) => match mldsa.sign_87(pair.private_key, Bytes.new(), Bytes.new(), seed()) {
-            Err(_) => 2
-            Ok(sig) => if mldsa.verify_87(pair.public_key, Bytes.new(), Bytes.new(), sig) {
-                0
-            } else {
-                3
+        Ok(pair) => {
+            let fixed = mldsa.sign_87_deterministic(pair.private_key, Bytes.new(), Bytes.new())
+            let given = mldsa.sign_87_with_randomness(pair.private_key, Bytes.new(), Bytes.new(), seed())
+            match mldsa.sign_87(pair.private_key, Bytes.new(), Bytes.new(), random) {
+                Err(_) => 2
+                Ok(sig) => if mldsa.verify_87(pair.public_key, Bytes.new(), Bytes.new(), sig) {
+                    accepted(fixed) + accepted(given)
+                } else {
+                    3
+                }
             }
         }
     }
 }
 
-fn main(io: Stdout) {
-    let sum = run_44() + run_65() + run_87()
+fn main(io: Stdout, random: Random) {
+    let sum = run_44(random) + run_65(random) + run_87(random)
     let _ = io.println("{sum}")
 }

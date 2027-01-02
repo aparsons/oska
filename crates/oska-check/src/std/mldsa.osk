@@ -2,14 +2,12 @@
 // `std.mldsa`: ML-DSA (FIPS 204), the lattice digital signature algorithm.
 // It has the ML-DSA-44, ML-DSA-65 and ML-DSA-87 parameter sets, with the
 // sizes of their keys and signatures in their types (ADR 0065, ADR 0071);
-// ML-DSA-44 is for compatibility only and ML-DSA-87 is the `cnsa-2.0` set. Signing takes the
-// 32 random bytes `rnd` as an argument, which FIPS 204 calls the hedged
-// mode when they are random and the deterministic mode when they are 32
-// zero bytes, so that known-answer vectors can drive it. A module sees them
-// only after `use std.mldsa`.
-//
-// Not yet (the tickets of spec #1358 add them): the entry point that draws
-// `rnd` from the random capability.
+// ML-DSA-44 is for compatibility only and ML-DSA-87 is the `cnsa-2.0` set.
+// `sign_N` is hedged, as FIPS 204 calls signing with 32 fresh random bytes,
+// and takes the `Random` capability; `sign_N_deterministic` puts 32 zero
+// bytes in their place and takes none; `sign_N_with_randomness` takes the 32
+// bytes from the caller, so that known-answer vectors can drive it. A module
+// sees them only after `use std.mldsa`.
 //
 // The private key is a `CryptoKey`, moved and wiped, and key generation and
 // signing compute on secret integers, so the native compiler's constant-time
@@ -132,14 +130,39 @@ fn formatted(message: Bytes, context: Bytes) -> Bytes {
 }
 
 // An ML-DSA-65 signature of `message` under `context` (at most 255 bytes,
-// FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
-// 32 zero bytes for a deterministic one.
+// FIPS 204 algorithm 2). It is hedged: 32 fresh bytes from `random` go into
+// each signature, so two signatures of one message differ.
 #[algorithm("ML-DSA", "65")]
-pub fn sign_65(ref key: PrivateKey65, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature65, MlDsaError> {
+pub fn sign_65(ref key: PrivateKey65, message: Bytes, context: Bytes, random: Random) -> Result<Signature65, MlDsaError> {
     if context.len() > 255 {
         return Err(MlDsaError.ContextTooLong)
     }
-    let sig = sign_internal(key.key.expose(), formatted(message, context), Secret.new(rnd.to_bytes()), params_65())
+    signature_65(sign_internal(key.key.expose(), formatted(message, context), random.secure_bytes(32), params_65()))
+}
+
+// As `sign_65`, but deterministic: one key, message and context always give
+// the same signature, and no capability is needed. Prefer `sign_65`, which
+// also resists fault and side-channel attacks on repeated signing.
+#[algorithm("ML-DSA", "65")]
+pub fn sign_65_deterministic(ref key: PrivateKey65, message: Bytes, context: Bytes) -> Result<Signature65, MlDsaError> {
+    if context.len() > 255 {
+        return Err(MlDsaError.ContextTooLong)
+    }
+    signature_65(sign_internal(key.key.expose(), formatted(message, context), Secret.new(Bytes.zeroed(32)), params_65()))
+}
+
+// As `sign_65`, with the 32 bytes `rnd` of FIPS 204 given by the caller,
+// for known-answer vectors. A program signs with `sign_65`.
+#[algorithm("ML-DSA", "65")]
+pub fn sign_65_with_randomness(ref key: PrivateKey65, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature65, MlDsaError> {
+    if context.len() > 255 {
+        return Err(MlDsaError.ContextTooLong)
+    }
+    signature_65(sign_internal(key.key.expose(), formatted(message, context), Secret.new(rnd.to_bytes()), params_65()))
+}
+
+// The bytes `sign_internal` made, as a signature.
+fn signature_65(sig: Bytes) -> Result<Signature65, MlDsaError> {
     let made: Result<Array<U8, 3309>, ArrayLengthError> = Array.from_bytes(sig)
     match made {
         Ok(a) => Ok(Signature65(bytes: a))
@@ -244,14 +267,39 @@ pub fn keygen_44(seed: Array<U8, 32>) -> Result<KeyPair44, MlDsaError> {
 }
 
 // An ML-DSA-44 signature of `message` under `context` (at most 255 bytes,
-// FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
-// 32 zero bytes for a deterministic one.
+// FIPS 204 algorithm 2). It is hedged: 32 fresh bytes from `random` go into
+// each signature, so two signatures of one message differ.
 #[algorithm("ML-DSA", "44")]
-pub fn sign_44(ref key: PrivateKey44, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature44, MlDsaError> {
+pub fn sign_44(ref key: PrivateKey44, message: Bytes, context: Bytes, random: Random) -> Result<Signature44, MlDsaError> {
     if context.len() > 255 {
         return Err(MlDsaError.ContextTooLong)
     }
-    let sig = sign_internal(key.key.expose(), formatted(message, context), Secret.new(rnd.to_bytes()), params_44())
+    signature_44(sign_internal(key.key.expose(), formatted(message, context), random.secure_bytes(32), params_44()))
+}
+
+// As `sign_44`, but deterministic: one key, message and context always give
+// the same signature, and no capability is needed. Prefer `sign_44`, which
+// also resists fault and side-channel attacks on repeated signing.
+#[algorithm("ML-DSA", "44")]
+pub fn sign_44_deterministic(ref key: PrivateKey44, message: Bytes, context: Bytes) -> Result<Signature44, MlDsaError> {
+    if context.len() > 255 {
+        return Err(MlDsaError.ContextTooLong)
+    }
+    signature_44(sign_internal(key.key.expose(), formatted(message, context), Secret.new(Bytes.zeroed(32)), params_44()))
+}
+
+// As `sign_44`, with the 32 bytes `rnd` of FIPS 204 given by the caller,
+// for known-answer vectors. A program signs with `sign_44`.
+#[algorithm("ML-DSA", "44")]
+pub fn sign_44_with_randomness(ref key: PrivateKey44, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature44, MlDsaError> {
+    if context.len() > 255 {
+        return Err(MlDsaError.ContextTooLong)
+    }
+    signature_44(sign_internal(key.key.expose(), formatted(message, context), Secret.new(rnd.to_bytes()), params_44()))
+}
+
+// The bytes `sign_internal` made, as a signature.
+fn signature_44(sig: Bytes) -> Result<Signature44, MlDsaError> {
     let made: Result<Array<U8, 2420>, ArrayLengthError> = Array.from_bytes(sig)
     match made {
         Ok(a) => Ok(Signature44(bytes: a))
@@ -356,14 +404,39 @@ pub fn keygen_87(seed: Array<U8, 32>) -> Result<KeyPair87, MlDsaError> {
 }
 
 // An ML-DSA-87 signature of `message` under `context` (at most 255 bytes,
-// FIPS 204 algorithm 2). `rnd` is 32 random bytes for a hedged signature, or
-// 32 zero bytes for a deterministic one.
+// FIPS 204 algorithm 2). It is hedged: 32 fresh bytes from `random` go into
+// each signature, so two signatures of one message differ.
 #[algorithm("ML-DSA", "87")]
-pub fn sign_87(ref key: PrivateKey87, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature87, MlDsaError> {
+pub fn sign_87(ref key: PrivateKey87, message: Bytes, context: Bytes, random: Random) -> Result<Signature87, MlDsaError> {
     if context.len() > 255 {
         return Err(MlDsaError.ContextTooLong)
     }
-    let sig = sign_internal(key.key.expose(), formatted(message, context), Secret.new(rnd.to_bytes()), params_87())
+    signature_87(sign_internal(key.key.expose(), formatted(message, context), random.secure_bytes(32), params_87()))
+}
+
+// As `sign_87`, but deterministic: one key, message and context always give
+// the same signature, and no capability is needed. Prefer `sign_87`, which
+// also resists fault and side-channel attacks on repeated signing.
+#[algorithm("ML-DSA", "87")]
+pub fn sign_87_deterministic(ref key: PrivateKey87, message: Bytes, context: Bytes) -> Result<Signature87, MlDsaError> {
+    if context.len() > 255 {
+        return Err(MlDsaError.ContextTooLong)
+    }
+    signature_87(sign_internal(key.key.expose(), formatted(message, context), Secret.new(Bytes.zeroed(32)), params_87()))
+}
+
+// As `sign_87`, with the 32 bytes `rnd` of FIPS 204 given by the caller,
+// for known-answer vectors. A program signs with `sign_87`.
+#[algorithm("ML-DSA", "87")]
+pub fn sign_87_with_randomness(ref key: PrivateKey87, message: Bytes, context: Bytes, rnd: Array<U8, 32>) -> Result<Signature87, MlDsaError> {
+    if context.len() > 255 {
+        return Err(MlDsaError.ContextTooLong)
+    }
+    signature_87(sign_internal(key.key.expose(), formatted(message, context), Secret.new(rnd.to_bytes()), params_87()))
+}
+
+// The bytes `sign_internal` made, as a signature.
+fn signature_87(sig: Bytes) -> Result<Signature87, MlDsaError> {
     let made: Result<Array<U8, 4627>, ArrayLengthError> = Array.from_bytes(sig)
     match made {
         Ok(a) => Ok(Signature87(bytes: a))

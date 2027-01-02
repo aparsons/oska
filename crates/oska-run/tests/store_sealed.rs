@@ -388,10 +388,12 @@ fn the_module_has_two_secret_exposures() {
         .lines()
         .filter(|line| !line.trim_start().starts_with("//") && line.contains(".expose("))
         .collect();
-    // `reveal` (a sealed or opened secret) and the ML-DSA checkpoint key,
-    // taken out of its `CryptoKey` once to be kept as a `Secret` (#1373).
-    assert_eq!(uses.len(), 2, "{uses:?}");
-    assert!(uses.iter().any(|l| l.contains("private_key.expose()")));
+    // `reveal` (a sealed or opened secret) and the ML-DSA-65 and -87
+    // checkpoint keys, each taken out of its `CryptoKey` once to be kept as a
+    // `Secret` (#1373, #1372).
+    assert_eq!(uses.len(), 3, "{uses:?}");
+    let keys = uses.iter().filter(|l| l.contains("private_key.expose()"));
+    assert_eq!(keys.count(), 2, "{uses:?}");
     // Two audit sites: the approval summary of the agent tools (#1074) and
     // the ML-DSA checkpoint signature bytes (#1373).
     let audits = source

@@ -79,9 +79,19 @@ To give such a store a checkpoint, call `store.upgrade(read, dir, key, codec, cp
 
 ### Signing a checkpoint with ML-DSA
 
-A checkpoint can be signed with ML-DSA-65 (FIPS 204), which a quantum computer does not break, instead of Ed25519. `store.CheckpointCapability.new_mldsa(read, dir, pair)` takes an `mldsa.KeyPair65`, which it consumes; `store.KeyRecovery.new_mldsa(read, public)` is the recovery capability for such a store. `CheckpointCapability.new` and `KeyRecovery.new` still make Ed25519 ones, and every Ed25519 store keeps working. An ML-DSA checkpoint says `"alg":"mldsa65"`, its marker is `oska.store.protected.v2 mldsa65 <public key>`, and an Ed25519 key does not open an ML-DSA store or the other way round (`S0010`, "the store belongs to another checkpoint key"). To move an Ed25519 store, call `store.replace_key(read, dir, key, codec, old, new)` with the Ed25519 capability as `old` and the ML-DSA one as `new`.
+A checkpoint can be signed with ML-DSA (FIPS 204), which a quantum computer does not break, instead of Ed25519. There is one constructor for each kind of key:
 
-The checkpoint is still signed before each `put` returns, so the guarantee is the same, but ML-DSA-65 signs in about 75 ms natively (Ed25519 about 19 ms): a single `put` into an ML-DSA store costs about four times as much, and a `store.batch` is one checkpoint for many records. On the interpreter a signature takes seconds, so test such a store natively, or with few writes. See the amendment to [ADR 0053](../adr/0053-a-store-checkpoint-is-signed-and-kept-outside-the-directory.md).
+| Key | Checkpoint capability | Recovery capability | Checkpoint's `alg` |
+| --- | --- | --- | --- |
+| Ed25519 | `CheckpointCapability.new(read, dir, key)` | `KeyRecovery.new(read, public)` | none |
+| ML-DSA-65 | `CheckpointCapability.new_mldsa(read, dir, pair)` | `KeyRecovery.new_mldsa(read, public)` | `mldsa65` |
+| ML-DSA-87 | `CheckpointCapability.new_mldsa87(read, dir, pair)` | `KeyRecovery.new_mldsa87(read, public)` | `mldsa87` |
+
+The ML-DSA constructors consume the `mldsa.KeyPair65` or `mldsa.KeyPair87`. The marker of an ML-DSA store is `oska.store.protected.v2 <alg> <public key>`, and a key of one kind does not open a store of another (`S0010`, "the store belongs to another checkpoint key"). To move a store, call `store.replace_key(read, dir, key, codec, old, new)` with the capability that protects it as `old`.
+
+Use ML-DSA-87 under the [`cnsa-2.0` algorithm policy](post-quantum.md#choosing-what-a-program-may-use-crypto-policy), which refuses ML-DSA-65. The policy and `oskac crypto` count only the algorithm of the checkpoint capabilities and recovery capabilities a program makes. So a program that moves a store from ML-DSA-65 to ML-DSA-87 reaches both, and has to be built under `default` or `compat`.
+
+The checkpoint is still signed before each `put` returns, so the guarantee is the same, but ML-DSA-65 signs in about 75 ms natively (Ed25519 about 19 ms): a single `put` into an ML-DSA-65 store costs about four times as much (ML-DSA-87 signatures are larger and not timed here), and a `store.batch` is one checkpoint for many records. On the interpreter a signature takes seconds, so test such a store natively, or with few writes. See the amendment to [ADR 0053](../adr/0053-a-store-checkpoint-is-signed-and-kept-outside-the-directory.md).
 
 
 A checkpoint key is replaced on purpose, never by accident. `store.replace_key(read, dir, key, codec, old, new)` needs the old capability: `old` is the `CheckpointCapability` the store is protected by, so the caller holds the old checkpoint key and read access to the old checkpoint directory. The marker must name that key, and the checkpoint must verify and match the log, as an open checks them.

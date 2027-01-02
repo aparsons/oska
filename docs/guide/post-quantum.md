@@ -20,21 +20,21 @@ To turn the hybrid off, write `tls_hybrid = false` under `[crypto]` in `oska.tom
 
 A value of one parameter set is never accepted where another is expected: the sets have different types, and their lengths are part of those types. Every implementation passes the NIST ACVP vectors and the Wycheproof vectors on both backends.
 
-Private keys are **use-once values** ([ADR 0082](../adr/0082-a-type-can-be-use-once-and-a-key-is-the-first-use-once-type.md)): they cannot be copied, they are wiped when they go out of scope, and `sign_65` borrows one with `ref`. Reading a key's bytes with `expose()` is an audit site.
+Private keys are **use-once values** ([ADR 0082](../adr/0082-a-type-can-be-use-once-and-a-key-is-the-first-use-once-type.md)): they cannot be copied, they are wiped when they go out of scope, and the signing functions borrow one with `ref`. Reading a key's bytes with `expose()` is an audit site.
 
 A signature, checked and made again:
 
 ```oska
 use std.mldsa
 
-fn sign_and_check(seed: Array<U8, 32>, rnd: Array<U8, 32>, message: Bytes) -> Result<Bool, mldsa.MlDsaError> {
+fn sign_and_check(seed: Array<U8, 32>, random: Random, message: Bytes) -> Result<Bool, mldsa.MlDsaError> {
     let pair = mldsa.keygen_65(seed)?
-    let signature = mldsa.sign_65(pair.private_key, message, "example".to_bytes(), rnd)?
+    let signature = mldsa.sign_65(pair.private_key, message, "example".to_bytes(), random)?
     Ok(mldsa.verify_65(pair.public_key, message, "example".to_bytes(), signature))
 }
 ```
 
-The last argument of `sign_65` is `rnd`: 32 random bytes for a hedged signature, or 32 zero bytes for a deterministic one. Take the seed of `keygen_65` and `rnd` from `Random`, never from a constant. The context string keeps a signature made for one purpose from passing as another.
+`sign_65` is hedged: it takes the `Random` capability and mixes 32 fresh bytes into each signature, so two signatures of one message differ. Because it takes a capability, the authority report of `oskac check` lists `Random` for a program that signs this way, and `oskac crypto` marks the algorithm with `oska:capability`. `sign_65_deterministic(key, message, context)` takes no capability and always gives the same signature for the same key, message and context; use it only where signatures must repeat or there is no `Random`. `sign_65_with_randomness` takes the 32 bytes from the caller and is for known-answer vectors. The 44 and 87 sets have the same three functions. Take the seed of `keygen_65` from `Random`, never from a constant. The context string keeps a signature made for one purpose from passing as another.
 
 ## Choosing what a program may use: `[crypto] policy`
 
@@ -70,7 +70,7 @@ The second command exits with 3 when an algorithm is added, removed or changed. 
 
 ## Stores
 
-A store's checkpoint can be signed with ML-DSA-65 instead of Ed25519; see [signing a checkpoint with ML-DSA](store.md#signing-a-checkpoint-with-ml-dsa).
+A store's checkpoint can be signed with ML-DSA-65 or ML-DSA-87 (which `cnsa-2.0` requires) instead of Ed25519; see [signing a checkpoint with ML-DSA](store.md#signing-a-checkpoint-with-ml-dsa).
 
 ## Releases
 
